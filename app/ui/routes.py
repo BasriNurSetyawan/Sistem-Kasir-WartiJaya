@@ -18,7 +18,8 @@ from app.services import barang_service, belanja_service, rekap_service, transak
 from app.services import pengguna_service
 from app.repositories.pengguna_repository import LastActiveAdminError, get_by_id
 from app.services.prediksi_service import restock_plan
-from app.services import ai_assistant_service
+from app.services import ai_assistant_service, ai_provider_service
+from app.services.ai_provider_service import AIProviderError
 from app.ui import ui_bp
 
 
@@ -438,6 +439,8 @@ def ui_ai_chat():
             user_id=session.get('user_id'), message_text=message
         )
         return jsonify(response), 200
+    except AIProviderError as exc:
+        return jsonify({'error': str(exc), 'ai_provider': ai_provider_service.get_ai_provider()}), 503
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memproses pesan AI chat UI')
         return jsonify({'error': 'Percakapan AI gagal diproses.'}), 500

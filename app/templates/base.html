@@ -2,7 +2,9 @@
 <html lang="id">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>{% block title %}Toko Warti Jaya{% endblock %} · Toko Warti Jaya</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
@@ -184,6 +186,29 @@
       color: #7b8e8b;
       font-style: italic;
       padding: 4px 8px;
+    }
+    @media (max-width: 480px) {
+      .ai-fab-btn {
+        bottom: 16px;
+        right: 14px;
+        padding: 11px 16px;
+        min-height: 44px;
+      }
+      .ai-drawer {
+        right: 10px;
+        left: 10px;
+        bottom: 70px;
+        width: auto;
+        max-width: none;
+        height: min(520px, calc(100vh - 90px));
+      }
+      .ai-drawer-footer input {
+        height: 44px;
+        font-size: 16px;
+      }
+      .ai-drawer-footer button {
+        min-height: 44px;
+      }
     }
   </style>
   {% block extra_head %}{% endblock %}

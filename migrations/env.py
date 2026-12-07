@@ -1,18 +1,35 @@
 from logging.config import fileConfig
+from pathlib import Path
+import sys
 
 from alembic import context
-from flask import current_app
+from flask import current_app, has_app_context
 
+
+def _ensure_app():
+    if has_app_context():
+        return current_app._get_current_object()
+    root_dir = str(Path(__file__).resolve().parents[1])
+    if root_dir not in sys.path:
+        sys.path.insert(0, root_dir)
+    from app import create_app
+
+    app = create_app()
+    app.app_context().push()
+    return app
+
+
+app = _ensure_app()
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = current_app.extensions['migrate'].db.metadata
+target_metadata = app.extensions['migrate'].db.metadata
 
 
 def run_migrations_offline():
     context.configure(
-        url=current_app.config['SQLALCHEMY_DATABASE_URI'],
+        url=app.config['SQLALCHEMY_DATABASE_URI'],
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={'paramstyle': 'named'},
@@ -24,7 +41,7 @@ def run_migrations_offline():
 
 
 def run_migrations_online():
-    connectable = current_app.extensions['migrate'].db.engine
+    connectable = app.extensions['migrate'].db.engine
     with connectable.connect() as connection:
         context.configure(
             connection=connection,

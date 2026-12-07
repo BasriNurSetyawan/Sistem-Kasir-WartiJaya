@@ -50,6 +50,38 @@ runpy.run_module('app.run', run_name='__main__')
         self.assertIn(ready, result.stdout)
         self.assertLess(result.stdout.index(ready), result.stdout.index('SERVE_CALLED 7860'))
 
+    def test_database_url_normalization_and_sqlite_fallback(self):
+        from config import BASE_DIR, Config, normalize_database_url
+
+        self.assertEqual(
+            normalize_database_url('postgres://user:pass@host:5432/dbname?sslmode=require'),
+            'postgresql://user:pass@host:5432/dbname?sslmode=require',
+        )
+        self.assertEqual(
+            normalize_database_url('postgresql://user:pass@host:5432/dbname'),
+            'postgresql://user:pass@host:5432/dbname',
+        )
+        expected_sqlite = f"sqlite:///{BASE_DIR / 'toko_warti_jaya.db'}"
+        self.assertEqual(normalize_database_url(None), expected_sqlite)
+        self.assertEqual(normalize_database_url('   '), expected_sqlite)
+        self.assertEqual(Config.SQLALCHEMY_ENGINE_OPTIONS, {'pool_pre_ping': True, 'pool_recycle': 300})
+        self.assertFalse(Config.DEBUG)
+
+    def test_app_starts_and_healthz_succeeds_with_ai_disabled(self):
+        from app import create_app
+
+        app = create_app({
+            'TESTING': True,
+            'SECRET_KEY': 'startup-test-secret-key-long-enough-12345',
+            'API_TOKEN': 'startup-test-api-token-long-enough-12345',
+            'SQLALCHEMY_DATABASE_URI': 'sqlite:///:memory:',
+            'AI_PROVIDER': 'disabled',
+        })
+        client = app.test_client()
+        response = client.get('/healthz')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {'status': 'ok', 'database': 'ok'})
+
 
 if __name__ == '__main__':
     unittest.main()

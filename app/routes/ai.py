@@ -5,7 +5,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.routes import api_bp
 from app.schemas import json_object
-from app.services import ai_assistant_service
+from app.services import ai_assistant_service, ai_provider_service
+from app.services.ai_provider_service import AIProviderError
 from app.services.ai_response import clean_response
 
 
@@ -16,6 +17,8 @@ def ai_insight_restok():
         data = ai_assistant_service.get_or_generate_inventory_insight(force_refresh=force_refresh)
         data['insight'] = clean_response(data.get('insight'))
         return jsonify(data), 200
+    except AIProviderError as exc:
+        return jsonify({'error': str(exc), 'ai_provider': ai_provider_service.get_ai_provider()}), 503
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat AI insight restok')
         return jsonify({'error': 'Insight AI gagal dimuat.'}), 500
@@ -39,6 +42,8 @@ def ai_chat():
         if response.get('reply'):
             response['reply'] = clean_response(response['reply'])
         return jsonify(response), 200
+    except AIProviderError as exc:
+        return jsonify({'error': str(exc), 'ai_provider': ai_provider_service.get_ai_provider()}), 503
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memproses pesan AI chat')
         return jsonify({'error': 'Percakapan AI gagal diproses.'}), 500

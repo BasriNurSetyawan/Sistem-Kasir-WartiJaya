@@ -1,4 +1,7 @@
+import io
+import json
 import unittest
+import urllib.error
 from unittest.mock import patch
 from datetime import date, timedelta
 from decimal import Decimal
@@ -264,6 +267,63 @@ class LocalNLUServiceAndAiTestCase(unittest.TestCase):
         self.assertEqual(clust_resp.status_code, 200)
         self.assertIn('klaster', clust_resp.json)
         self.assertIn('total_produk', clust_resp.json)
+
+    def test_ai_disabled_returns_controlled_error_without_affecting_pos(self):
+        self.app.config['AI_PROVIDER'] = 'disabled'
+
+        # Core health and POS inventory endpoints still work normally
+        health_resp = self.client.get('/healthz')
+        self.assertEqual(health_resp.status_code, 200)
+        items_resp = self.client.get('/api/barang', headers=self.headers)
+        self.assertEqual(items_resp.status_code, 200)
+
+        # AI chat and insight endpoints return controlled 503 error
+        chat_resp = self.client.post('/api/ai/chat', headers=self.headers, json={'message': 'Halo'})
+        self.assertEqual(chat_resp.status_code, 503)
+        self.assertEqual(chat_resp.json.get('ai_provider'), 'disabled')
+        self.assertIn('error', chat_resp.json)
+
+        insight_resp = self.client.get('/api/ai/insights/restok', headers=self.headers)
+        self.assertEqual(insight_resp.status_code, 503)
+        self.assertEqual(insight_resp.json.get('ai_provider'), 'disabled')
+
+    def test_external_ai_provider_uses_mock_and_handles_failure_gracefully(self):
+        self.app.config.update({
+            'AI_PROVIDER': 'openai_compatible',
+            'AI_API_KEY': 'test-external-key',
+            'AI_MODEL': 'gpt-4o-mini',
+            'AI_TIMEOUT': 5,
+        })
+
+        fake_body = json.dumps({
+            'choices': [{'message': {'content': 'Stok beras perlu dipantau hari ini.'}}]
+        }).encode('utf-8')
+
+        class _FakeHTTPResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return fake_body
+
+        with patch('app.services.ai_provider_service.urllib.request.urlopen', return_value=_FakeHTTPResponse()) as mock_open:
+            ok_resp = self.client.post('/api/ai/chat', headers=self.headers, json={'message': 'Cek stok'})
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertEqual(ok_resp.json['source'], 'openai_compatible')
+        self.assertIn('Stok beras', ok_resp.json['reply'])
+        self.assertEqual(mock_open.call_args.kwargs.get('timeout'), 5)
+
+        # Simulate external provider timeout/network error
+        with patch(
+            'app.services.ai_provider_service.urllib.request.urlopen',
+            side_effect=urllib.error.URLError('timeout'),
+        ):
+            err_resp = self.client.post('/api/ai/chat', headers=self.headers, json={'message': 'Cek stok'})
+        self.assertEqual(err_resp.status_code, 503)
+        self.assertIn('error', err_resp.json)
 
 
 if __name__ == '__main__':

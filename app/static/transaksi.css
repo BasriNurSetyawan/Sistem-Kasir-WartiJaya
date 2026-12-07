@@ -10,3 +10,4 @@
 .product-suggestion b{font-size:12px}
 .product-suggestion small{font-size:10px;color:#849293;white-space:nowrap}
 .selected-product-details{padding:10px 12px;border:1px solid #d9eee5;border-radius:8px;background:#f1f8f4;color:#286c59;font-size:11px;font-weight:600}
+@media(max-width:480px){.suggestion-field>input[type=text]{min-height:44px;font-size:16px}.product-suggestions{top:74px;max-height:220px}.product-suggestion{min-height:44px;padding:12px}#add-to-cart,#sale-form button[type="submit"]{width:100%;min-height:44px}}

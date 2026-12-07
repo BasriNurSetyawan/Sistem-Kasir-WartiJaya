@@ -7,7 +7,7 @@ from app import create_app
 app = create_app()
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', '7860'))
+    port = int(os.environ.get('PORT', '8000'))
     print(
         f'Server siap! Buka http://127.0.0.1:{port} (Tekan Ctrl+C untuk berhenti)',
         flush=True,

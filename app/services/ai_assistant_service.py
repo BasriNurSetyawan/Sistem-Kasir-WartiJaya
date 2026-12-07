@@ -8,7 +8,7 @@ from app import db
 from app.business_time import business_today
 from app.models import AIChatMessage, AIInsight, Barang
 from app.repositories import barang_repository, belanja_repository, transaksi_repository
-from app.services import local_nlu_service, prediksi_service, rekap_service
+from app.services import ai_provider_service, local_nlu_service, prediksi_service, rekap_service
 from app.services.ai_response import SYSTEM_INSTRUCTION, clean_response
 from algorithm.anomaly_detector import detect_sales_anomalies, detect_transaction_anomalies
 from algorithm.market_basket import analyze_market_baskets, get_cross_sell_suggestions
@@ -92,7 +92,12 @@ def get_live_store_context():
 
 
 def get_or_generate_inventory_insight(force_refresh=False):
-    """Retrieve the latest AI inventory insight or generate a new one using local ML."""
+    """Retrieve the latest AI inventory insight or generate a new one."""
+    if not ai_provider_service.is_ai_enabled():
+        raise ai_provider_service.AIProviderDisabledError(
+            'Layanan AI dinonaktifkan (AI_PROVIDER=disabled).'
+        )
+
     today = business_today()
 
     # Check for recent cached insight (within 4 hours) unless forced
@@ -124,7 +129,7 @@ def get_or_generate_inventory_insight(force_refresh=False):
         'ringkasan_omzet': f"Penjualan 28 hari: {sum(p['unit'] for p in plan.get('tren_penjualan', []))} unit terjual",
     }
 
-    result = local_nlu_service.generate_executive_insights(metrics)
+    result = ai_provider_service.generate_inventory_insight(metrics)
     result['insight'] = clean_response(result.get('insight'))
 
     # Persist insight
@@ -145,6 +150,11 @@ def get_or_generate_inventory_insight(force_refresh=False):
 
 def handle_chat_message(user_id, message_text):
     """Process a chat question from the user with context and store the exchange."""
+    if not ai_provider_service.is_ai_enabled():
+        raise ai_provider_service.AIProviderDisabledError(
+            'Layanan AI dinonaktifkan (AI_PROVIDER=disabled).'
+        )
+
     clean_text = message_text.strip()
     if not clean_text:
         return {'error': 'Pesan tidak boleh kosong.'}
@@ -173,10 +183,8 @@ def handle_chat_message(user_id, message_text):
     # Gather live context
     store_context = get_live_store_context()
 
-    # Query Local NLU engine
-    ai_resp = local_nlu_service.ask_copilot(
-        clean_text, history, store_context, system_instruction=SYSTEM_INSTRUCTION
-    )
+    # Query configured AI provider (defaults to local NLU engine)
+    ai_resp = ai_provider_service.generate_copilot_reply(clean_text, history, store_context)
     ai_resp['reply'] = clean_response(ai_resp.get('reply'))
 
     # Save assistant response
