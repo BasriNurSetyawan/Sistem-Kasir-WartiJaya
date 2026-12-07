@@ -10,9 +10,11 @@ __pycache__/
 *.pyo
 *.pyd
 *.db
+*.db.backup
 *.sqlite
 *.sqlite3
 *.backup
+*.log
 *.docx
 .server.*.log
 .audit-*
