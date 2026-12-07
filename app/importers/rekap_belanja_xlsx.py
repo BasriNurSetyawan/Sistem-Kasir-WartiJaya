@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 import posixpath
 import re
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 from xml.etree import ElementTree as ET
 
 NS = {
@@ -95,10 +95,13 @@ def _dates_and_scope(raw):
 def read_workbook(path):
     path = Path(path).resolve()
     source_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-    with ZipFile(path) as archive:
-        strings = _string_table(archive)
-        summary_rows = _sheet_rows(archive, 'Ringkasan', strings)
-        detail_rows = _sheet_rows(archive, 'Detail Belanja', strings)
+    try:
+        with ZipFile(path) as archive:
+            strings = _string_table(archive)
+            summary_rows = _sheet_rows(archive, 'Ringkasan', strings)
+            detail_rows = _sheet_rows(archive, 'Detail Belanja', strings)
+    except (BadZipFile, ET.ParseError, KeyError, IndexError, RuntimeError) as exc:
+        raise ValueError('File bukan workbook XLSX yang valid atau strukturnya rusak.') from exc
 
     if not summary_rows or [summary_rows[0][1].get(col) for col in 'ABCD'] != [
         'No', 'Nama Outlet / Keterangan', 'Tanggal', 'Total (Rp)'

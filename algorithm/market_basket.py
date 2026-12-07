@@ -21,6 +21,9 @@ def analyze_market_baskets(receipts, item_names_map, min_support_count=1):
     Returns:
         dict: Summary of rules, frequent pairs, and total receipts analyzed.
     """
+    if (not isinstance(min_support_count, int) or isinstance(min_support_count, bool)
+            or min_support_count < 1):
+        raise ValueError('min_support_count harus berupa bilangan bulat positif.')
     total_receipts = len(receipts)
     if total_receipts < 2:
         return {
@@ -115,6 +118,8 @@ def get_cross_sell_suggestions(cart_item_ids, association_rules, limit=3):
     Returns:
         List[dict]: Suggested items with reason, confidence, and lift.
     """
+    if (not isinstance(limit, int) or isinstance(limit, bool) or limit < 0):
+        raise ValueError('limit harus berupa bilangan bulat tidak negatif.')
     cart_set = set(cart_item_ids)
     candidates = {}
 

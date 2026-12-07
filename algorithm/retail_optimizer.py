@@ -7,7 +7,25 @@ Computes:
 4. Capital budget estimation for replenishment.
 """
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+import math
+
+
+def _nonnegative_integer(value, field):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f'{field} harus berupa bilangan bulat tidak negatif.')
+
+
+def _nonnegative_decimal(value, field, *, allow_none=False):
+    if value is None and allow_none:
+        return Decimal(0)
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValueError(f'{field} harus berupa angka finite tidak negatif.') from exc
+    if not parsed.is_finite() or parsed < 0:
+        raise ValueError(f'{field} harus berupa angka finite tidak negatif.')
+    return parsed
 
 
 def calculate_restock_priority(stok, prediksi_harian, rekomendasi_restok, harga, total_terjual_28h):
@@ -23,8 +41,14 @@ def calculate_restock_priority(stok, prediksi_harian, rekomendasi_restok, harga,
     Returns:
         dict: Priority score, runout days, tier, and budget requirement.
     """
-    daily_rate = float(prediksi_harian) if prediksi_harian and float(prediksi_harian) > 0 else 0.0
-    price_val = Decimal(str(harga)) if harga is not None else Decimal('0.00')
+    _nonnegative_integer(stok, 'stok')
+    _nonnegative_integer(rekomendasi_restok, 'rekomendasi_restok')
+    _nonnegative_integer(total_terjual_28h, 'total_terjual_28h')
+    daily_decimal = _nonnegative_decimal(prediksi_harian, 'prediksi_harian', allow_none=True)
+    price_val = _nonnegative_decimal(harga, 'harga', allow_none=True)
+    daily_rate = float(daily_decimal)
+    if not math.isfinite(daily_rate):
+        raise ValueError('prediksi_harian harus dapat direpresentasikan sebagai angka finite.')
 
     # Runout days
     runout_days = round(stok / daily_rate, 1) if daily_rate > 0 else None
