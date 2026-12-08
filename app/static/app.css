@@ -136,3 +136,51 @@
 .cross-sell-container{margin:10px 0;padding:10px 14px;border:1px dashed #13866c;border-radius:8px;background:#eef6f3}
 .cross-sell-container small{display:block;margin-bottom:4px;color:#13866c;font-weight:700}
 @media(max-width:768px){.checkout-fields{grid-template-columns:minmax(0,1fr)}.checkout-actions{flex-direction:column}.checkout-actions .button{width:100%;min-height:44px}.transaction-content{padding-bottom:125px}}
+/* Global status notifications */
+.app-notification-container {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+  z-index: 2000;
+  width: min(420px, calc(100vw - 36px));
+  display: grid;
+  gap: 10px;
+  pointer-events: none;
+}
+.app-notification {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: start;
+  gap: 10px;
+  padding: 13px 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: #fff;
+  color: #243538;
+  box-shadow: 0 12px 30px rgba(15, 38, 32, .16);
+  animation: appNotificationIn .2s ease-out;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.app-notification-icon { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; font-weight: 800; }
+.app-notification-icon::before { content: 'i'; }
+.toast-info { background: #f1f5f9; border-color: #cbd5e1; color: #334155; }
+.toast-info .app-notification-icon { background: #dbeafe; color: #2563eb; }
+.toast-success { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+.toast-success .app-notification-icon { background: #0f766e; color: #fff; }
+.toast-success .app-notification-icon::before { content: '✓'; }
+.toast-warning { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
+.toast-warning .app-notification-icon { background: #f59e0b; color: #fff; }
+.toast-warning .app-notification-icon::before { content: '!'; }
+.toast-error { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
+.toast-error .app-notification-icon { background: #dc2626; color: #fff; }
+.toast-error .app-notification-icon::before { content: '×'; }
+.app-notification-message { overflow-wrap: anywhere; }
+.app-notification-close { border: 0; background: transparent; color: currentColor; cursor: pointer; font-size: 20px; line-height: 1; padding: 0 2px; opacity: .65; }
+.app-notification-close:hover { opacity: 1; }
+@keyframes appNotificationIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 480px) {
+  .app-notification-container { top: 10px; right: 10px; width: calc(100vw - 20px); }
+  .app-notification { padding: 11px 12px; }
+}

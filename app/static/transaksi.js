@@ -284,7 +284,7 @@
     return response.json();
   };
   const flushQueue = async () => {
-    if (!navigator.onLine) { updateQueueStatus(); return; }
+    if (!navigator.onLine) { updateQueueStatus(); showAppNotification('warning', 'Anda sedang offline. Transaksi tetap menunggu sinkronisasi.'); return; }
     let queue = readQueue();
     while (queue.length) {
       try {
@@ -292,7 +292,7 @@
         const receipt = await saveTransaction(pending);
         queue = queue.slice(1); writeQueue(queue);
         showReceipt(receipt, pending);
-      } catch { queueStatus.textContent = `Menunggu Koneksi (Offline) · ${queue.length} transaksi tertunda`; return; }
+      } catch (error) { queueStatus.textContent = `Menunggu Koneksi (Offline) · ${queue.length} transaksi tertunda`; showAppNotification('warning', error.message || 'Sinkronisasi tertunda sampai koneksi tersedia.'); return; }
     }
   };
   const showReceipt = (receipt, pending) => {
@@ -300,13 +300,18 @@
       kembalian: pending.bayar ? Math.max(0, Number(pending.bayar) - Number(receipt.total)) : undefined,
       nomor_wa: pending.nomor_wa || '' };
     queueStatus.textContent = `Transaksi ${receipt.kode} berhasil disimpan.`;
+    showAppNotification('success', `Transaksi ${receipt.kode || receipt.id || ''} berhasil disimpan.`.trim());
     receiptButton.hidden = false;
     receiptButton.onclick = () => window.kirimStrukWhatsApp(payload);
     cart.clear(); renderCart();
   };
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (!cart.size) return;
+    const submitButton = form.querySelector('.transaction-submit');
+    if (!cart.size) { showAppNotification('error', 'Tambahkan minimal satu barang sebelum menyimpan transaksi.'); return; }
+    submitButton.disabled = true;
+    submitButton.textContent = 'Menyimpan transaksi...';
+    showAppNotification('info', 'Menyimpan transaksi...');
     const pending = { client_key: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       items: [...cart.values()].map(line => ({ barang_id: line.barang_id, jumlah_terjual: line.jumlah_terjual })),
       tanggal: form.querySelector('[name="tanggal"]').value, nomor_wa: waInput.value.trim(), bayar: paidInput.value || '' };
@@ -318,9 +323,14 @@
         const queue = readQueue(); queue.push(pending); writeQueue(queue);
         registerBackgroundSync();
         queueStatus.textContent = `Menunggu Koneksi (Offline) · ${queue.length} transaksi tersimpan di browser.`;
+        showAppNotification('warning', 'Koneksi offline. Transaksi masuk antrean dan akan disinkronkan otomatis.');
       } else {
         queueStatus.textContent = error.message;
+        showAppNotification('error', error.message || 'Transaksi gagal disimpan.');
       }
+    } finally {
+      submitButton.disabled = false;
+      submitButton.textContent = 'Simpan Transaksi';
     }
   });
   syncButton.addEventListener('click', flushQueue);

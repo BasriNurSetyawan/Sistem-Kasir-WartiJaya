@@ -14,12 +14,15 @@
 </head>
 <body class="login-page">
   <div class="login-art"><div class="art-orb orb-one"></div><div class="art-orb orb-two"></div><div class="art-copy"><span class="eyebrow">TOKO WARTI JAYA · OPERASIONAL</span><h1>Semua aktivitas<br>toko, <em>satu tempat.</em></h1><p>Kelola barang, transaksi, rekap penjualan, nota belanja, dan prediksi dengan mudah.</p><div class="art-foot">Sistem kasir dan manajemen toko</div></div></div>
+  <div id="appNotificationContainer" class="app-notification-container" role="status" aria-live="polite" aria-atomic="false">
+    {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<div class="app-notification toast-{{ category if category in ['info', 'success', 'warning', 'error'] else 'info' }}" data-server-notification="true"><span class="app-notification-icon" aria-hidden="true"></span><span class="app-notification-message">{{ message }}</span><button type="button" class="app-notification-close" aria-label="Tutup notifikasi">&times;</button></div>{% endfor %}{% endwith %}
+  </div>
   <main class="login-panel"><div class="login-card"><a class="brand login-brand" href="#"><span class="brand-mark">WJ</span><span>Toko <b>Warti Jaya</b><small>Masuk ke akun Anda</small></span></a>
-    {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}{% endwith %}
     <h2>Selamat datang</h2><p class="muted">Masukkan username dan kata sandi untuk melanjutkan.</p>
     <form method="post" class="form-stack"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Username<input name="username" autocomplete="username" required autofocus></label><label>Kata sandi<input name="password" type="password" autocomplete="current-password" required></label><button class="button primary full" type="submit">Masuk <span>→</span></button></form>
     <p class="login-help">Belum memiliki akun? Hubungi administrator toko.</p>
   </div></main>
+<script src="{{ url_for('static', filename='app.js') }}" defer></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {

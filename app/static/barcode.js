@@ -1,7 +1,7 @@
 (() => {
   function startScanner(button, targetInput, onScan) {
     if (!window.Html5Qrcode) {
-      alert('Pemindai barcode belum tersedia. Periksa koneksi internet atau masukkan kode secara manual.');
+      showAppNotification('warning', 'Pemindai barcode belum tersedia. Masukkan kode secara manual.');
       return;
     }
     const box = document.getElementById(`scanner-${targetInput.id}`) || (() => {
@@ -18,10 +18,11 @@
       targetInput.dispatchEvent(new Event('input', { bubbles: true }));
       await scanner.stop().catch(() => {});
       box.hidden = true;
+      showAppNotification('success', 'Barcode berhasil dipindai.');
       if (onScan) onScan(code);
     }).catch(() => {
       box.hidden = true;
-      alert('Kamera tidak dapat diakses. Izinkan penggunaan kamera atau masukkan kode secara manual.');
+      showAppNotification('error', 'Kamera tidak dapat diakses. Izinkan penggunaan kamera atau masukkan kode secara manual.');
     });
   }
 
@@ -44,7 +45,7 @@
         const response = await fetch(url);
         const payload = await response.json();
         const item = (payload.items || []).find(value => value.stok > 0);
-        if (!item) { alert('Kode barcode tidak ditemukan atau stok kosong.'); return; }
+        if (!item) { showAppNotification('warning', 'Kode barcode tidak ditemukan atau stok kosong.'); return; }
         const input = document.getElementById('product-search');
         input.value = item.nama_barang;
         input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -53,7 +54,7 @@
           document.getElementById('product-quantity').value = '1';
           document.getElementById('add-to-cart').click();
         }, 250);
-      } catch { alert('Pencarian barcode gagal. Silakan coba lagi.'); }
+      } catch (error) { showAppNotification('error', error.message || 'Pencarian barcode gagal. Silakan coba lagi.'); }
     }));
   }
 })();

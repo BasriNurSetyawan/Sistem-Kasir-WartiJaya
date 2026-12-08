@@ -250,9 +250,11 @@
   <main class="main">
     <header class="topbar"><div class="mobile-brand"><span class="brand-mark">WJ</span><b>Toko Warti Jaya</b></div><span class="top-date">{{ today().strftime('%A, %d %B %Y') }}</span></header>
     <div class="content">
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% for category, message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}
-      {% endwith %}
+      <div id="appNotificationContainer" class="app-notification-container" role="status" aria-live="polite" aria-atomic="false">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% for category, message in messages %}<div class="app-notification toast-{{ category if category in ['info', 'success', 'warning', 'error'] else 'info' }}" data-server-notification="true"><span class="app-notification-icon" aria-hidden="true"></span><span class="app-notification-message">{{ message }}</span><button type="button" class="app-notification-close" aria-label="Tutup notifikasi">&times;</button></div>{% endfor %}
+        {% endwith %}
+      </div>
       {% block content %}{% endblock %}
       <footer class="footer">Toko Warti Jaya <span>·</span> Sistem Kasir Cerdas &amp; AI Hybrid</footer>
     </div>
@@ -350,7 +352,10 @@ document.addEventListener('DOMContentLoaded', function () {
     fetch('/ai/chat/history', {
       headers: { 'Accept': 'application/json' }
     })
-    .then(res => res.json())
+    .then(res => {
+      if (!res.ok) throw new Error('Riwayat AI gagal dimuat.');
+      return res.json();
+    })
     .then(data => {
       historyLoaded = true;
       if (data.messages && data.messages.length > 0) {
@@ -360,7 +365,7 @@ document.addEventListener('DOMContentLoaded', function () {
         });
       }
     })
-    .catch(() => { historyLoaded = true; });
+    .catch((error) => { historyLoaded = true; window.showAppNotification('warning', error.message || 'Riwayat AI tidak dapat dimuat.'); });
   }
 
   form.addEventListener('submit', function (e) {
@@ -371,6 +376,7 @@ document.addEventListener('DOMContentLoaded', function () {
     appendMessage(text, 'user');
     input.value = '';
     sendBtn.disabled = true;
+    window.showAppNotification('info', 'AI sedang menganalisis...');
 
     const typingDiv = document.createElement('div');
     typingDiv.className = 'ai-typing';
@@ -388,15 +394,20 @@ document.addEventListener('DOMContentLoaded', function () {
       },
       body: JSON.stringify({ message: text, csrf_token: csrfToken })
     })
-    .then(res => res.json())
+    .then(res => {
+      if (!res.ok) return res.json().then(data => { throw new Error(data.error || 'Permintaan AI gagal diproses.'); });
+      return res.json();
+    })
     .then(data => {
       const typing = document.getElementById('aiTypingIndicator');
       if (typing) typing.remove();
       sendBtn.disabled = false;
       if (data.reply) {
         appendMessage(data.reply, 'assistant', data.source);
+        window.showAppNotification('success', 'Analisis AI selesai.');
       } else if (data.error) {
         appendMessage('Maaf, ' + data.error, 'assistant', 'sistem');
+        window.showAppNotification('error', data.error);
       }
     })
     .catch(err => {
@@ -404,6 +415,7 @@ document.addEventListener('DOMContentLoaded', function () {
       if (typing) typing.remove();
       sendBtn.disabled = false;
       appendMessage('Koneksi terganggu. Silakan coba kembali.', 'assistant', 'sistem');
+      window.showAppNotification('error', err.message || 'Permintaan AI gagal diproses.');
     });
   });
 });

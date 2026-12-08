@@ -23,7 +23,7 @@
         <span class="stat-icon green">+</span>
       </div>
       {% if items_available %}
-      <form method="post" class="form-stack" id="sale-form">
+      <form method="post" class="form-stack" id="sale-form" data-no-app-loading="true">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="items_json" id="cart-payload" value="">
         <div class="suggestion-field">
@@ -56,7 +56,7 @@
             <input id="buyer-wa" type="tel" autocomplete="tel" placeholder="Contoh: 081234567890">
           </label>
           <label class="checkout-field" for="buyer-paid">
-            <span class="checkout-label">Nominal Bayar Tunai (Opsional)</span>
+            <span class="checkout-label">Nominal(Opsional)</span>
             <input id="buyer-paid" type="number" min="0" step="1" inputmode="numeric" placeholder="Contoh: 50000">
           </label>
         </div>

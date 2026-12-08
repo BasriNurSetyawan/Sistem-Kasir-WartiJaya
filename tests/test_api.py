@@ -87,6 +87,22 @@ class ApiTestCase(unittest.TestCase):
         self.assertIn(b'<link rel="manifest" href="/manifest.json">', dashboard.data)
         self.assertIn(b'navigator.serviceWorker.register(\'/sw.js\')', dashboard.data)
 
+    def test_global_notifications_are_present_on_login_and_all_ui_pages(self):
+        login = self.client.get('/login')
+        self.assertIn(b'id="appNotificationContainer"', login.data)
+        self.assertIn(b'/static/app.js', login.data)
+
+        self.login_ui('admin-test', 'Admin-test-password-123!')
+        for path in ('/', '/barang', '/transaksi', '/rekap', '/belanja', '/prediksi', '/pengguna'):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, path)
+            self.assertIn(b'id="appNotificationContainer"', response.data, path)
+            self.assertIn(b'/static/app.js', response.data, path)
+        script = self.client.get('/static/app.js')
+        self.assertEqual(script.status_code, 200)
+        self.assertIn(b'window.showAppNotification', script.data)
+        self.assertIn(b'window.fetch', script.data)
+
     def test_create_app_rejects_short_secret_key(self):
         with self.assertRaisesRegex(RuntimeError, 'minimal 32 karakter'):
             create_app({'SECRET_KEY': 'weak', 'API_TOKEN': 't' * 40})
