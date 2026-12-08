@@ -45,9 +45,9 @@ def update_item(item_id, values):
         raise
 
 
-def delete_item(item_id):
+def delete_item(item_id, user_id=None):
     try:
-        return barang_repository.delete_item(item_id)
+        return barang_repository.delete_item(item_id, user_id=user_id)
     except SQLAlchemyError:
         db.session.rollback()
         raise

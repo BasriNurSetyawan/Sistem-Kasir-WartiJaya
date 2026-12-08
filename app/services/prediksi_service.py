@@ -25,7 +25,9 @@ class ItemNotFound(Exception):
     pass
 
 
-def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percent=0):
+def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percent=0,
+                   lead_time_days=1, closed_weekdays=(), promo_multiplier=1.0,
+                   stockout_dates=()):
     if not daily_sales:
         return {
             'barang_id': item.id,
@@ -57,6 +59,10 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
             'buffer_safety_stock': 0,
             'persentase_safety_stock': safety_buffer_percent,
             'prediksi_murni_ses': None,
+            'lead_time_days': lead_time_days,
+            'lead_time_demand': 0,
+            'reorder_point': 0,
+            'tingkat_kepercayaan': 'rendah',
             'status_buffer': 'tidak_ada_histori',
             'status_alpha': 'data_tidak_tersedia',
             'tanggal_awal_histori': None,
@@ -80,18 +86,29 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
         }
 
     observed_start = max(history_start, min(daily_sales))
-    days_observed = (today - observed_start).days + 1
-    daily_values = [
-        daily_sales.get(observed_start + timedelta(days=offset), 0)
-        for offset in range(days_observed)
-    ]
+    calendar_dates = [observed_start + timedelta(days=offset)
+                      for offset in range((today - observed_start).days + 1)]
+    closed = set(closed_weekdays)
+    open_dates = [day for day in calendar_dates if day.weekday() not in closed]
+    if not open_dates:
+        open_dates = calendar_dates
+    days_observed = len(open_dates)
+    daily_values = [daily_sales.get(day, 0) for day in open_dates]
+    stockout_date_set = set(stockout_dates or ())
+    stockout_flags = [day in stockout_date_set for day in open_dates]
     ses = peramalkan_ses(
         daily_values,
         FORECAST_HORIZON_DAYS,
         max_backtest_windows=SES_BACKTEST_WINDOWS,
+        lead_time_days=lead_time_days,
+        promo_multiplier=promo_multiplier,
+        stockout_days=stockout_flags,
     )
+    adjustments_requested = bool(closed or stockout_date_set or promo_multiplier != 1.0)
     try:
-        ml = peramalkan_random_forest(daily_values, FORECAST_HORIZON_DAYS)
+        ml = ({'tersedia': False, 'status': 'ses_penyesuaian_konteks',
+               'alasan': 'Penyesuaian hari tutup, stockout, atau promosi menggunakan baseline SES.'}
+              if adjustments_requested else peramalkan_random_forest(daily_values, FORECAST_HORIZON_DAYS))
     except Exception:
         current_app.logger.exception('Kandidat ML gagal; rekomendasi memakai fallback SES')
         ml = {
@@ -103,7 +120,9 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
     forecast_units = selected['prediksi_periode']
     buffer_units = selected['buffer_adaptif']
     safety_units = math.ceil(forecast_units * safety_buffer_percent / 100)
-    target_stock = forecast_units + buffer_units + safety_units
+    lead_time_demand = ses['prediksi_lead_time']
+    reorder_point = lead_time_demand + buffer_units + safety_units
+    target_stock = max(forecast_units + buffer_units + safety_units, reorder_point)
     restock_units = max(0, target_stock - item.stok)
 
     if item.stok < forecast_units:
@@ -126,8 +145,9 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
     )
     if data_status != 'backtest_tersedia':
         decision_reason = (
-            f"Histori evaluasi terbatas; {model_label} memproyeksikan "
-            f"{forecast_units} unit. Periksa rekomendasi secara manual."
+            f"Estimasi {model_label} sekitar {forecast_units} unit untuk tujuh hari dan "
+            f"{lead_time_demand} unit selama lead time {lead_time_days} hari; "
+            'histori evaluasi terbatas, jadi tinjau rekomendasi secara manual.'
         )
     elif restock_units:
         decision_reason = (
@@ -240,6 +260,10 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
         'buffer_safety_stock': safety_units,
         'persentase_safety_stock': safety_buffer_percent,
         'prediksi_murni_ses': ses['prediksi_periode'],
+        'lead_time_days': lead_time_days,
+        'lead_time_demand': lead_time_demand,
+        'reorder_point': reorder_point,
+        'tingkat_kepercayaan': ses['tingkat_kepercayaan'],
         'status_buffer': selected['status_buffer'],
         'stok_target_7_hari': target_stock,
         'cakupan_stok_hari': f'{stock_cover:.2f}' if stock_cover is not None else None,
@@ -257,9 +281,32 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
     }
 
 
-def restock_plan(today, safety_buffer_percent=0):
+def _validate_forecast_context(lead_time_days, closed_weekdays, promo_multiplier, stockout_dates):
+    if isinstance(lead_time_days, bool) or not isinstance(lead_time_days, int) or not 1 <= lead_time_days <= 365:
+        raise ValueError('lead_time_days harus bilangan bulat 1 sampai 365.')
+    if any(isinstance(day, bool) or not isinstance(day, int) or day not in range(7)
+           for day in closed_weekdays):
+        raise ValueError('closed_weekdays harus berisi indeks hari 0 sampai 6.')
+    try:
+        multiplier = float(promo_multiplier)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('promo_multiplier harus angka positif finite.') from exc
+    if not math.isfinite(multiplier) or not 0 < multiplier <= 10:
+        raise ValueError('promo_multiplier harus lebih besar dari 0 dan maksimal 10.')
+    if any(not hasattr(day, 'weekday') for day in stockout_dates):
+        raise ValueError('stockout_dates harus berisi tanggal yang valid.')
+    return multiplier
+
+
+def restock_plan(today, safety_buffer_percent=0, *, lead_time_days=1,
+                 closed_weekdays=(), promo_multiplier=1.0, stockout_dates=()):
     if isinstance(safety_buffer_percent, bool) or not isinstance(safety_buffer_percent, int) or not 0 <= safety_buffer_percent <= 50:
         raise ValueError('Buffer safety stock harus berupa bilangan bulat 0 sampai 50.')
+    closed_weekdays = tuple(closed_weekdays)
+    stockout_dates = tuple(stockout_dates)
+    promo_multiplier = _validate_forecast_context(
+        lead_time_days, closed_weekdays, promo_multiplier, stockout_dates,
+    )
     history_start = today - timedelta(days=HISTORY_WINDOW_DAYS - 1)
     try:
         items = barang_repository.list_all_items()
@@ -275,7 +322,11 @@ def restock_plan(today, safety_buffer_percent=0):
         daily_totals[row.tanggal] = daily_totals.get(row.tanggal, 0) + int(row.total_harian)
 
     recommendations = [
-        _item_forecast(item, daily_by_item.get(item.id, {}), history_start, today, safety_buffer_percent)
+        _item_forecast(
+            item, daily_by_item.get(item.id, {}), history_start, today,
+            safety_buffer_percent, lead_time_days, closed_weekdays,
+            promo_multiplier, stockout_dates,
+        )
         for item in items
     ]
     def _sort_key(row):
@@ -375,14 +426,21 @@ def restock_plan(today, safety_buffer_percent=0):
     }
 
 
-def forecast(item_id, today):
+def forecast(item_id, today, *, lead_time_days=1, closed_weekdays=(),
+             promo_multiplier=1.0, stockout_dates=()):
+    closed_weekdays = tuple(closed_weekdays)
+    stockout_dates = tuple(stockout_dates)
+    promo_multiplier = _validate_forecast_context(
+        lead_time_days, closed_weekdays, promo_multiplier, stockout_dates,
+    )
     item = barang_repository.get_item(item_id)
     if item is None:
         raise ItemNotFound
     history_start = today - timedelta(days=HISTORY_WINDOW_DAYS - 1)
     sales = transaksi_repository.daily_sales_for_period(history_start, today)
     daily_sales = {row.tanggal: int(row.total_harian) for row in sales if row.barang_id == item_id}
-    res = _item_forecast(item, daily_sales, history_start, today)
+    res = _item_forecast(item, daily_sales, history_start, today, 0,
+                         lead_time_days, closed_weekdays, promo_multiplier, stockout_dates)
     res.pop('_mape_persen_raw', None)
     res.pop('_mae_raw', None)
     res.pop('_rmse_raw', None)

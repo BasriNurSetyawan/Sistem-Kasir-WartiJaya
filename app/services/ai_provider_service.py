@@ -2,7 +2,9 @@
 
 import json
 import logging
+import math
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -40,9 +42,39 @@ def _get_setting(key: str, default=None):
 def get_ai_provider() -> str:
     """Return normalized AI provider name ('local', 'disabled', or external)."""
     raw = str(_get_setting('AI_PROVIDER', 'local') or 'local').strip().lower()
+    if raw in _EXTERNAL_PROVIDERS and not _external_ai_allowed():
+        return 'local'
     if raw in _SUPPORTED_PROVIDERS:
         return raw
     return 'disabled'
+
+
+def _external_ai_allowed():
+    value = _get_setting('ALLOW_EXTERNAL_AI', False)
+    return value is True or str(value).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+_AGGREGATE_FIELDS = (
+    'total_barang', 'jumlah_barang_direstok', 'total_unit_restock',
+    'penjualan_hari_ini_transaksi', 'penjualan_hari_ini_unit',
+)
+
+
+def _aggregate_allowlist(source):
+    """Return only validated, anonymous counts from a possibly rich context."""
+    result = {'schema_version': 1}
+    for key in _AGGREGATE_FIELDS:
+        value = source.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if not math.isfinite(float(value)) or value < 0:
+            continue
+        result[key] = int(value) if float(value).is_integer() else float(value)
+    return result
+
+
+def _mask_phone_numbers(value):
+    return re.sub(r'(?<!\w)(?:\+?62|0)\d{8,13}(?!\w)', '[NOMOR-DISAMARKAN]', str(value))
 
 
 def is_ai_enabled() -> bool:
@@ -63,9 +95,10 @@ def _call_external_chat(prompt: str, system_instruction: str) -> str:
     try:
         timeout = int(_get_setting('AI_TIMEOUT', 15) or 15)
         if timeout <= 0:
-            timeout = 15
+            timeout = 4
     except (TypeError, ValueError):
-        timeout = 15
+        timeout = 4
+    timeout = min(timeout, 5)
 
     payload = json.dumps({
         'model': model,
@@ -106,14 +139,14 @@ def generate_inventory_insight(metrics: dict) -> dict:
         raise AIProviderDisabledError('Layanan AI dinonaktifkan (AI_PROVIDER=disabled).')
 
     if provider in _EXTERNAL_PROVIDERS:
-        prompt = (
-            'Buat ringkasan singkat kondisi stok toko berdasarkan data berikut: '
-            f"total_barang={metrics.get('total_barang', 0)}, "
-            f"perlu_restok={metrics.get('jumlah_barang_direstok', 0)}, "
-            f"estimasi_anggaran=Rp {metrics.get('total_anggaran_restok_formatted', '0')}."
-        )
-        insight_text = _call_external_chat(prompt, SYSTEM_INSTRUCTION)
-        return {'insight': insight_text, 'sumber': provider}
+        aggregate = _aggregate_allowlist(metrics)
+        prompt = 'Buat insight operasional ringkas berdasarkan statistik anonim ini: ' + json.dumps(aggregate, sort_keys=True)
+        try:
+            insight_text = _call_external_chat(prompt, SYSTEM_INSTRUCTION)
+            return {'insight': insight_text, 'sumber': provider}
+        except AIProviderError:
+            fallback = local_nlu_service.generate_executive_insights(metrics)
+            return {'insight': fallback['insight'], 'sumber': fallback['sumber']}
 
     return local_nlu_service.generate_executive_insights(metrics)
 
@@ -125,17 +158,21 @@ def generate_copilot_reply(query: str, history: list, store_context: dict) -> di
         raise AIProviderDisabledError('Layanan AI dinonaktifkan (AI_PROVIDER=disabled).')
 
     if provider in _EXTERNAL_PROVIDERS:
-        context_summary = (
-            f"Total barang: {store_context.get('total_barang', 0)}, "
-            f"Transaksi hari ini: {store_context.get('penjualan_hari_ini_transaksi', 0)}, "
-            f"Omzet hari ini: Rp {store_context.get('penjualan_hari_ini_omzet', '0.00')}, "
-            f"Perlu restok: {store_context.get('total_barang_restok', 0)}."
+        from algorithm.local_nlu import get_local_nlu_engine
+        intent, _ = get_local_nlu_engine().classify_intent(_mask_phone_numbers(query))
+        aggregate = _aggregate_allowlist(store_context)
+        prompt = (
+            'Jawab secara ringkas dengan konteks statistik anonim berikut: '
+            + json.dumps(aggregate, sort_keys=True)
+            + f'. Kategori pertanyaan: {intent}.'
         )
-        reply_text = _call_external_chat(
-            f'Konteks toko: {context_summary}\nPertanyaan: {query}',
-            SYSTEM_INSTRUCTION,
-        )
-        return {'reply': reply_text, 'sumber': provider}
+        try:
+            reply_text = _call_external_chat(prompt, SYSTEM_INSTRUCTION)
+            return {'reply': reply_text, 'sumber': provider}
+        except AIProviderError:
+            return local_nlu_service.ask_copilot(
+                query, history, store_context, system_instruction=SYSTEM_INSTRUCTION
+            )
 
     return local_nlu_service.ask_copilot(
         query, history, store_context, system_instruction=SYSTEM_INSTRUCTION

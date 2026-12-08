@@ -13,10 +13,10 @@ def authenticate(username, password):
     return user
 
 
-def create_user(username, password, role):
+def create_user(username, password, role, user_id=None):
     try:
         return pengguna_repository.create_user(
-            username, generate_password_hash(password), role
+            username, generate_password_hash(password), role, user_id=user_id
         )
     except SQLAlchemyError:
         db.session.rollback()
@@ -31,9 +31,9 @@ def list_users():
         raise
 
 
-def set_active(user_id, active):
+def set_active(user_id, active, actor_id=None):
     try:
-        return pengguna_repository.set_active(user_id, active)
+        return pengguna_repository.set_active(user_id, active, actor_id=actor_id)
     except LastActiveAdminError:
         db.session.rollback()
         raise
@@ -42,9 +42,9 @@ def set_active(user_id, active):
         raise
 
 
-def set_role(user_id, role):
+def set_role(user_id, role, actor_id=None):
     try:
-        return pengguna_repository.set_role(user_id, role)
+        return pengguna_repository.set_role(user_id, role, actor_id=actor_id)
     except LastActiveAdminError:
         db.session.rollback()
         raise

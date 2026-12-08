@@ -3,8 +3,11 @@ import json
 import hmac
 import secrets
 import io
+import os
 import sqlite3
-from datetime import datetime
+import tempfile
+from datetime import datetime, timezone
+import secrets
 from functools import wraps
 
 from flask import (
@@ -197,7 +200,7 @@ def edit_barang(item_id):
 @admin_required
 def hapus_barang(item_id):
     try:
-        deleted = barang_service.delete_item(item_id)
+        deleted = barang_service.delete_item(item_id, user_id=g.current_user.id)
     except barang_service.ItemHasSales:
         flash('Barang memiliki riwayat penjualan dan tidak dapat dihapus.', 'error')
         return redirect(url_for('ui.barang'))
@@ -226,7 +229,7 @@ def pengguna():
             flash('Pilih peran admin atau kasir.', 'error')
         else:
             try:
-                pengguna_service.create_user(username, password, role)
+                pengguna_service.create_user(username, password, role, user_id=g.current_user.id)
                 flash(f'Akun {username} berhasil dibuat.', 'success')
                 return redirect(url_for('ui.pengguna'))
             except SQLAlchemyError:
@@ -248,20 +251,45 @@ def admin_backup():
     if request.args.get('format', 'db') != 'db':
         abort(400)
     if db.engine.dialect.name != 'sqlite':
-        abort(501, 'Backup langsung hanya tersedia untuk SQLite.')
-    raw_source = db.engine.raw_connection()
-    source = raw_source.driver_connection
-    target = sqlite3.connect(':memory:')
+        return jsonify({'error': 'Backup langsung belum didukung untuk backend database ini.'}), 501
+    backup_dir = current_app.config.get(
+        'BACKUP_DIRECTORY', os.path.join(current_app.instance_path, 'backups')
+    )
+    os.makedirs(backup_dir, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')
+    filename = f"backup_warti_jaya_{stamp}_{secrets.token_hex(3)}.db"
+    destination = os.path.join(backup_dir, filename)
+    file_descriptor, temporary_path = tempfile.mkstemp(prefix='.backup-', suffix='.tmp', dir=backup_dir)
+    os.close(file_descriptor)
+    raw_source = None
     try:
-        source.backup(target)
-        payload = io.BytesIO()
-        payload.write(target.serialize())
-        payload.seek(0)
+        raw_source = db.engine.raw_connection()
+        source = raw_source.driver_connection
+        target = sqlite3.connect(temporary_path)
+        try:
+            source.backup(target)
+            integrity = target.execute('PRAGMA integrity_check').fetchone()
+            tables = {row[0] for row in target.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()}
+            required_tables = {'barang', 'transaksi', 'transaksi_header', 'detail_transaksi', 'pengguna'}
+            if not integrity or integrity[0] != 'ok' or not required_tables.issubset(tables):
+                raise RuntimeError('Snapshot SQLite tidak lolos pemeriksaan integritas atau tabel inti tidak lengkap.')
+            target.execute('SELECT COUNT(*) FROM barang').fetchone()
+        finally:
+            target.close()
+        # A hard link is atomic and fails instead of replacing an existing name.
+        os.link(temporary_path, destination)
+        os.unlink(temporary_path)
+    except Exception:
+        if os.path.exists(temporary_path):
+            os.unlink(temporary_path)
+        current_app.logger.exception('Backup SQLite gagal pada validasi atau pembuatan snapshot')
+        return jsonify({'error': 'Backup database gagal dibuat atau gagal dalam pemeriksaan integritas.'}), 500
     finally:
-        target.close()
-        raw_source.close()
-    filename = f"backup_warti_jaya_{datetime.now().strftime('%Y%m%d')}.db"
-    return send_file(payload, mimetype='application/vnd.sqlite3', as_attachment=True, download_name=filename)
+        if raw_source is not None:
+            raw_source.close()
+    return send_file(destination, mimetype='application/vnd.sqlite3', as_attachment=True, download_name=filename)
 
 
 @ui_bp.get('/admin/rekap.csv')
@@ -297,7 +325,7 @@ def ubah_status_pengguna(user_id):
         flash('Sistem harus memiliki minimal satu admin aktif.', 'error')
         return redirect(url_for('ui.pengguna'))
     try:
-        pengguna_service.set_active(user_id, active)
+        pengguna_service.set_active(user_id, active, actor_id=g.current_user.id)
     except LastActiveAdminError:
         flash('Sistem harus memiliki minimal satu admin aktif.', 'error')
         return redirect(url_for('ui.pengguna'))
@@ -326,7 +354,7 @@ def ubah_peran_pengguna(user_id):
         flash('Sistem harus memiliki minimal satu admin aktif.', 'error')
     else:
         try:
-            pengguna_service.set_role(user_id, role)
+            pengguna_service.set_role(user_id, role, actor_id=g.current_user.id)
         except LastActiveAdminError:
             flash('Sistem harus memiliki minimal satu admin aktif.', 'error')
             return redirect(url_for('ui.pengguna'))
@@ -419,22 +447,26 @@ def simpan_transaksi_json():
         client_key = data.get('client_key')
         if not isinstance(client_key, str) or not 1 <= len(client_key) <= 64:
             raise ValueError('Kunci transaksi client_key tidak valid.')
-        from sqlalchemy.orm import joinedload
-        from app.models import DetailTransaksi, TransaksiHeader
-        header = db.session.query(TransaksiHeader).options(
-            joinedload(TransaksiHeader.detail).joinedload(DetailTransaksi.barang)
-        ).filter_by(client_key=client_key).first()
-        if header is None:
-            transaksi_service.record_sale_batch(parsed, sold_on, client_key=client_key)
-            header = db.session.query(TransaksiHeader).options(
-                joinedload(TransaksiHeader.detail).joinedload(DetailTransaksi.barang)
-            ).filter_by(client_key=client_key).first()
-        return jsonify({
-            'id': header.id, 'kode': f'TRX-{header.id}', 'tanggal': header.dibuat_pada.isoformat(),
-            'items': [{'nama_barang': d.barang.nama_barang, 'jumlah_terjual': d.jumlah_terjual,
-                       'subtotal': str(d.harga_satuan * d.jumlah_terjual)} for d in header.detail],
-            'total': str(sum(d.harga_satuan * d.jumlah_terjual for d in header.detail)),
-        }), 201
+        from app.models import TransaksiHeader
+        def operation():
+            _, transaction_id = transaksi_service.record_sale_batch(
+                parsed, sold_on, client_key=client_key, commit=False, return_header=True,
+            )
+            header = db.session.get(TransaksiHeader, transaction_id)
+            receipt = {
+                'id': header.id, 'kode': f'TRX-{header.id}', 'tanggal': header.dibuat_pada.isoformat(),
+                'items': [{'nama_barang': d.barang.nama_barang, 'jumlah_terjual': d.jumlah_terjual,
+                           'subtotal': str(d.harga_satuan * d.jumlah_terjual)} for d in header.detail],
+                'total': str(sum(d.harga_satuan * d.jumlah_terjual for d in header.detail)),
+            }
+            return receipt, transaction_id
+        receipt, status = transaksi_service.execute_idempotent_transaction(
+            client_key, 'POST /transaksi/simpan',
+            {'items': parsed, 'tanggal': sold_on.isoformat()}, operation,
+        )
+        return jsonify(receipt), status
+    except transaksi_service.IdempotencyConflict as exc:
+        return jsonify({'error': str(exc)}), 409
     except (ValueError, TypeError) as exc:
         return jsonify({'error': str(exc)}), 400
     except ItemNotFound:

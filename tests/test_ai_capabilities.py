@@ -290,6 +290,7 @@ class LocalNLUServiceAndAiTestCase(unittest.TestCase):
     def test_external_ai_provider_uses_mock_and_handles_failure_gracefully(self):
         self.app.config.update({
             'AI_PROVIDER': 'openai_compatible',
+            'ALLOW_EXTERNAL_AI': True,
             'AI_API_KEY': 'test-external-key',
             'AI_MODEL': 'gpt-4o-mini',
             'AI_TIMEOUT': 5,
@@ -322,8 +323,35 @@ class LocalNLUServiceAndAiTestCase(unittest.TestCase):
             side_effect=urllib.error.URLError('timeout'),
         ):
             err_resp = self.client.post('/api/ai/chat', headers=self.headers, json={'message': 'Cek stok'})
-        self.assertEqual(err_resp.status_code, 503)
-        self.assertIn('error', err_resp.json)
+        self.assertEqual(err_resp.status_code, 200)
+        self.assertEqual(err_resp.json['source'], 'local_nlu')
+
+    def test_external_ai_defaults_to_local_and_does_not_send_sensitive_content(self):
+        self.app.config.update({
+            'AI_PROVIDER': 'openai_compatible',
+            'ALLOW_EXTERNAL_AI': False,
+            'AI_API_KEY': 'test-external-key',
+        })
+        with patch('app.services.ai_provider_service.urllib.request.urlopen') as mock_open:
+            blocked = self.client.post('/api/ai/chat', headers=self.headers,
+                                       json={'message': 'WA pelanggan Siti 081234567890'})
+        self.assertEqual(blocked.status_code, 200)
+        self.assertEqual(blocked.json['source'], 'local_nlu')
+        mock_open.assert_not_called()
+
+        self.app.config['ALLOW_EXTERNAL_AI'] = True
+        fake = json.dumps({'choices': [{'message': {'content': 'Ringkasan anonim.'}}]}).encode()
+        class _Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return fake
+        with patch('app.services.ai_provider_service.urllib.request.urlopen', return_value=_Response()) as mock_open:
+            sent = self.client.post('/api/ai/chat', headers=self.headers,
+                                    json={'message': 'WA pelanggan Siti 081234567890'})
+        self.assertEqual(sent.status_code, 200)
+        outbound = mock_open.call_args.args[0].data
+        for secret in (b'081234567890', b'Siti', b'Beras Premium 5kg', b'Minyak Goreng 2L'):
+            self.assertNotIn(secret, outbound)
 
 
 if __name__ == '__main__':

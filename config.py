@@ -38,6 +38,10 @@ class Config:
     # Set a persistent secret in the environment for deployments.
     SECRET_KEY = os.environ.get('SECRET_KEY')
     API_TOKEN = os.environ.get('API_TOKEN')
+    API_TOKENS = os.environ.get('API_TOKENS')
+    API_RATE_LIMIT = _parse_int_env(os.environ.get('API_RATE_LIMIT'), default=300)
+    AUTH_RATE_LIMIT = _parse_int_env(os.environ.get('AUTH_RATE_LIMIT'), default=20)
+    RATE_LIMIT_WINDOW_SECONDS = _parse_int_env(os.environ.get('RATE_LIMIT_WINDOW_SECONDS'), default=60)
     BUSINESS_TIMEZONE = os.environ.get('BUSINESS_TIMEZONE', 'Asia/Jakarta')
     SESSION_COOKIE_SECURE = os.environ.get('SESSION_COOKIE_SECURE', 'false').lower() == 'true'
     BOOTSTRAP_ADMIN_USERNAME = os.environ.get('BOOTSTRAP_ADMIN_USERNAME')
@@ -48,3 +52,4 @@ class Config:
     AI_MODEL = (os.environ.get('AI_MODEL') or '').strip()
     AI_API_KEY = (os.environ.get('AI_API_KEY') or '').strip()
     AI_TIMEOUT = _parse_int_env(os.environ.get('AI_TIMEOUT'), default=15)
+    ALLOW_EXTERNAL_AI = os.environ.get('ALLOW_EXTERNAL_AI', 'false').strip().lower() == 'true'

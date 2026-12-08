@@ -1,6 +1,7 @@
 """Single Exponential Smoothing and matching-horizon evaluation."""
 
 import math
+from statistics import median
 from decimal import Decimal, ROUND_CEILING
 
 
@@ -136,7 +137,11 @@ def _rolling_horizon_backtest(series, horizon, max_windows=None):
     return mape, mae, rmse, forecast_windows, valid_windows, zero_actual_windows, buffer_units, buffer_status
 
 
-def peramalkan_ses(penjualan_harian, jumlah_hari, *, max_backtest_windows=None):
+def peramalkan_ses(
+    penjualan_harian, jumlah_hari, *, max_backtest_windows=None,
+    lead_time_days=1, closed_weekdays=(), weekdays=None,
+    promo_multiplier=1.0, stockout_days=None,
+):
     """Forecast with SES and evaluate matching-horizon rolling-origin windows."""
     _validate_series(penjualan_harian)
     if (not isinstance(jumlah_hari, int) or isinstance(jumlah_hari, bool)
@@ -148,15 +153,46 @@ def peramalkan_ses(penjualan_harian, jumlah_hari, *, max_backtest_windows=None):
                  or max_backtest_windows <= 0)):
         raise ValueError('max_backtest_windows harus berupa bilangan bulat positif.')
 
-    alpha, alpha_status = _select_alpha(penjualan_harian)
-    level = _fit_level(penjualan_harian, alpha)
+    if (not isinstance(lead_time_days, int) or isinstance(lead_time_days, bool)
+            or not 1 <= lead_time_days <= 365):
+        raise ValueError('lead_time_days harus berupa bilangan bulat 1 sampai 365.')
+    try:
+        promo_multiplier = float(promo_multiplier)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('promo_multiplier harus berupa angka positif finite.') from exc
+    if not math.isfinite(promo_multiplier) or not 0 < promo_multiplier <= 10:
+        raise ValueError('promo_multiplier harus lebih besar dari 0 dan maksimal 10.')
+
+    closed = set(closed_weekdays or ())
+    if any(isinstance(day, bool) or not isinstance(day, int) or day not in range(7) for day in closed):
+        raise ValueError('closed_weekdays harus berisi indeks hari 0 sampai 6.')
+    values = list(penjualan_harian)
+    if weekdays is not None:
+        if len(weekdays) != len(values) or any(day not in range(7) for day in weekdays):
+            raise ValueError('weekdays harus sejajar dengan histori dan berisi indeks 0 sampai 6.')
+        values = [value for value, weekday in zip(values, weekdays) if weekday not in closed]
+        if not values:
+            raise ValueError('Histori tidak memiliki hari buka setelah closed_weekdays diterapkan.')
+
+    if stockout_days is not None:
+        flags = list(stockout_days)
+        if len(flags) != len(values) or any(not isinstance(flag, bool) for flag in flags):
+            raise ValueError('stockout_days harus berupa daftar penanda boolean sejajar histori.')
+        observed = [value for value, flagged in zip(values, flags) if not flagged]
+        replacement = int(median(observed)) if observed else 0
+        values = [replacement if flagged else value for value, flagged in zip(values, flags)]
+    _validate_series(values)
+
+    alpha, alpha_status = _select_alpha(values)
+    level = _fit_level(values, alpha)
     projected = int(
-        (level * jumlah_hari).to_integral_value(rounding=ROUND_CEILING)
+        (level * jumlah_hari * Decimal(str(promo_multiplier))).to_integral_value(rounding=ROUND_CEILING)
     )
     (mape, mae, rmse, forecast_windows, valid_windows, zero_actual_windows,
      buffer_units, buffer_status) = _rolling_horizon_backtest(
-        penjualan_harian, jumlah_hari, max_backtest_windows
+        values, jumlah_hari, max_backtest_windows
     )
+    confidence = 'rendah' if len(values) < 7 else 'sedang' if len(values) < 28 else 'tinggi'
     return {
         'alpha': alpha,
         'level_terakhir': level,
@@ -165,11 +201,15 @@ def peramalkan_ses(penjualan_harian, jumlah_hari, *, max_backtest_windows=None):
         'mape_persen': mape,
         'mae': mae,
         'rmse': rmse,
-        'jumlah_data_latih': len(penjualan_harian),
+        'jumlah_data_latih': len(values),
         'jumlah_data_uji': forecast_windows,
         'jumlah_data_uji_mape': valid_windows,
         'jumlah_data_uji_nol': zero_actual_windows,
         'buffer_adaptif': buffer_units,
         'status_buffer': buffer_status,
         'status_alpha': alpha_status,
+        'prediksi_lead_time': int((level * lead_time_days * Decimal(str(promo_multiplier))).to_integral_value(rounding=ROUND_CEILING)),
+        'lead_time_days': lead_time_days,
+        'promo_multiplier': promo_multiplier,
+        'tingkat_kepercayaan': confidence,
     }

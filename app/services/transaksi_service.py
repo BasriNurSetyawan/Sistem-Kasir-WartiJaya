@@ -1,20 +1,80 @@
-from sqlalchemy.exc import SQLAlchemyError
+import hashlib
+import json
+
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from app import db
 from app.repositories import transaksi_repository
+from app.models import IdempotencyRecord
 
 
-def record_sale(item_id, quantity, sold_on):
+class IdempotencyConflict(Exception):
+    """An idempotency key is active or was reused for a different request."""
+
+
+def _existing_idempotency_result(key, endpoint, request_hash):
+    record = db.session.query(IdempotencyRecord).filter_by(idempotency_key=key).first()
+    if record is None:
+        return None
+    if record.endpoint != endpoint or record.request_hash != request_hash:
+        raise IdempotencyConflict('Idempotency-Key sudah digunakan untuk request lain.')
+    if record.status == 'completed' and record.response_payload is not None:
+        return record.response_payload, 201
+    raise IdempotencyConflict('Request dengan Idempotency-Key ini masih diproses; silakan ulangi.')
+
+
+def execute_idempotent_transaction(key, endpoint, payload, operation):
+    """Commit the claim, sale, audit, and replayable response in one transaction."""
+    canonical = json.dumps({'endpoint': endpoint, 'payload': payload}, sort_keys=True,
+                           separators=(',', ':'), ensure_ascii=False, default=str)
+    request_hash = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
     try:
-        return transaksi_repository.record_sale(item_id, quantity, sold_on)
+        result = _existing_idempotency_result(key, endpoint, request_hash)
+        if result is not None:
+            db.session.rollback()
+            return result
+        claim = IdempotencyRecord(
+            idempotency_key=key, endpoint=endpoint, request_hash=request_hash,
+            status='in_progress',
+        )
+        db.session.add(claim)
+        db.session.flush()
+        response_payload, transaction_id = operation()
+        claim.status = 'completed'
+        claim.transaksi_id = transaction_id
+        claim.response_payload = response_payload
+        db.session.commit()
+        return response_payload, 201
+    except (IntegrityError, OperationalError) as exc:
+        db.session.rollback()
+        try:
+            result = _existing_idempotency_result(key, endpoint, request_hash)
+            if result is not None:
+                db.session.rollback()
+                return result
+        except IdempotencyConflict:
+            raise
+        except SQLAlchemyError:
+            db.session.rollback()
+        raise IdempotencyConflict('Request dengan Idempotency-Key yang sama sedang diproses; silakan ulangi.') from exc
+    except Exception:
+        # The in_progress claim is part of the sale transaction, so rollback also
+        # removes it and leaves the same key safe to retry after validation errors.
+        db.session.rollback()
+        raise
+
+
+def record_sale(item_id, quantity, sold_on, **kwargs):
+    try:
+        return transaksi_repository.record_sale(item_id, quantity, sold_on, **kwargs)
     except SQLAlchemyError:
         db.session.rollback()
         raise
 
 
-def record_sale_batch(lines, sold_on, client_key=None):
+def record_sale_batch(lines, sold_on, client_key=None, **kwargs):
     try:
-        return transaksi_repository.record_sale_batch(lines, sold_on, client_key=client_key)
+        return transaksi_repository.record_sale_batch(lines, sold_on, client_key=client_key, **kwargs)
     except SQLAlchemyError:
         db.session.rollback()
         raise

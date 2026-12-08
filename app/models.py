@@ -152,3 +152,49 @@ class AIChatMessage(db.Model):
 
     pengguna = db.relationship('Pengguna', lazy=True)
 
+
+class IdempotencyRecord(db.Model):
+    __tablename__ = 'idempotency_record'
+    id = db.Column(db.Integer, primary_key=True)
+    idempotency_key = db.Column(db.String(128), nullable=False, unique=True)
+    endpoint = db.Column(db.String(100), nullable=False)
+    request_hash = db.Column(db.String(64), nullable=False)
+    status = db.Column(db.String(20), nullable=False)
+    transaksi_id = db.Column(db.Integer, nullable=True)
+    response_payload = db.Column(db.JSON, nullable=True)
+    dibuat_pada = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (
+        db.CheckConstraint("status IN ('in_progress', 'completed', 'failed')", name='ck_idempotency_status'),
+    )
+
+
+class StockAdjustment(db.Model):
+    __tablename__ = 'stock_adjustment'
+    __table_args__ = (
+        db.UniqueConstraint('referensi_tipe', 'referensi_id', name='uq_stock_adjustment_reference'),
+        db.CheckConstraint("referensi_tipe IN ('penerimaan', 'pembatalan', 'koreksi')", name='ck_stock_adjustment_type'),
+        db.CheckConstraint('delta_qty != 0', name='ck_stock_adjustment_delta_nonzero'),
+        db.CheckConstraint('stok_sebelum >= 0 AND stok_sesudah >= 0', name='ck_stock_adjustment_nonnegative_stock'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    barang_id = db.Column(db.Integer, db.ForeignKey('barang.id'), nullable=False, index=True)
+    referensi_tipe = db.Column(db.String(20), nullable=False)
+    referensi_id = db.Column(db.String(128), nullable=False)
+    delta_qty = db.Column(db.Integer, nullable=False)
+    stok_sebelum = db.Column(db.Integer, nullable=False)
+    stok_sesudah = db.Column(db.Integer, nullable=False)
+    catatan = db.Column(db.String(500), nullable=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('pengguna.id'), nullable=True)
+    dibuat_pada = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class AuditLog(db.Model):
+    __tablename__ = 'audit_log'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('pengguna.id'), nullable=True)
+    operasi = db.Column(db.String(80), nullable=False)
+    entitas = db.Column(db.String(80), nullable=False)
+    entitas_id = db.Column(db.String(128), nullable=True)
+    detail = db.Column(db.JSON, nullable=False, default=dict)
+    dibuat_pada = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+

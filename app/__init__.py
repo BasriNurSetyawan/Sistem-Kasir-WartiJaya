@@ -1,15 +1,46 @@
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, jsonify, send_from_directory, request, current_app, has_app_context
 from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import re
+import threading
+import time
 from config import Config
 
 # Inisialisasi ekstensi
 db = SQLAlchemy()
 migrate = Migrate()
+
+
+class SensitiveLogFilter:
+    """Redact known secrets and credential-like fields before a log is emitted."""
+    _credential = re.compile(r'(?i)(authorization|password|passwd|api[_-]?key|token)\s*[:=]\s*(?:bearer\s+)?([^\s,;]+)')
+    _bearer = re.compile(r'(?i)bearer\s+[A-Za-z0-9._~+/-]+=*')
+
+    def filter(self, record):
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        rendered = self._credential.sub(r'\1=[REDACTED]', rendered)
+        rendered = self._bearer.sub('Bearer [REDACTED]', rendered)
+        if has_app_context():
+            for config_key in ('API_TOKEN', 'AI_API_KEY', 'SECRET_KEY'):
+                secret = current_app.config.get(config_key)
+                if isinstance(secret, str) and len(secret) >= 8:
+                    rendered = rendered.replace(secret, '[REDACTED]')
+            tokens = current_app.config.get('API_TOKENS')
+            if isinstance(tokens, str):
+                for entry in re.split(r'[;,]', tokens):
+                    token = entry.split('|', 1)[0].strip()
+                    if len(token) >= 8:
+                        rendered = rendered.replace(token, '[REDACTED]')
+        record.msg = rendered
+        record.args = ()
+        return True
 
 def create_app(test_config=None):
     app = Flask(__name__)
@@ -27,8 +58,16 @@ def create_app(test_config=None):
     if not isinstance(secret_key, str) or len(secret_key) < 32:
         raise RuntimeError('SECRET_KEY wajib disetel dengan minimal 32 karakter.')
     token = app.config.get('API_TOKEN')
-    if not isinstance(token, str) or len(token) < 32 or not token.isascii():
-        raise RuntimeError('API_TOKEN wajib disetel dan minimal 32 karakter.')
+    configured_tokens = app.config.get('API_TOKENS')
+    from app.security_tokens import parse_api_tokens
+    if token and (not isinstance(token, str) or len(token) < 32 or not token.isascii()):
+        raise RuntimeError('API_TOKEN harus ASCII dan minimal 32 karakter.')
+    try:
+        active_tokens = parse_api_tokens(token, configured_tokens)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if not active_tokens:
+        raise RuntimeError('API_TOKEN atau API_TOKENS wajib disetel dengan token minimal 32 karakter.')
     try:
         ZoneInfo(app.config.get('BUSINESS_TIMEZONE', 'Asia/Jakarta'))
     except (ZoneInfoNotFoundError, TypeError, ValueError) as exc:
@@ -36,6 +75,32 @@ def create_app(test_config=None):
 
     db.init_app(app)
     migrate.init_app(app, db)
+
+    log_filter = SensitiveLogFilter()
+    app.logger.addFilter(log_filter)
+    for handler in app.logger.handlers:
+        handler.addFilter(log_filter)
+
+    rate_state = {}
+    rate_lock = threading.Lock()
+
+    @app.before_request
+    def apply_light_rate_limit():
+        endpoint = request.endpoint or request.path
+        is_auth = endpoint == 'ui.login'
+        if not is_auth and not endpoint.startswith('api.'):
+            return None
+        limit = app.config.get('AUTH_RATE_LIMIT', 20) if is_auth else app.config.get('API_RATE_LIMIT', 300)
+        window = app.config.get('RATE_LIMIT_WINDOW_SECONDS', 60)
+        bucket = (id(app), request.remote_addr or 'unknown', 'auth' if is_auth else 'api')
+        now = time.monotonic()
+        with rate_lock:
+            start, count = rate_state.get(bucket, (now, 0))
+            if now - start >= window:
+                start, count = now, 0
+            if count >= limit:
+                return jsonify({'error': 'Terlalu banyak permintaan; silakan coba lagi nanti.'}), 429
+            rate_state[bucket] = (start, count + 1)
 
     @app.get('/healthz')
     def health_check():

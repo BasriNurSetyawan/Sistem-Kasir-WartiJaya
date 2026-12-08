@@ -7,6 +7,7 @@ from sqlalchemy.orm import joinedload
 
 from app import db
 from app.models import Barang, DetailTransaksi, Transaksi, TransaksiHeader
+from app.audit import record_audit
 
 
 class ItemNotFound(Exception):
@@ -19,7 +20,7 @@ class InsufficientStock(Exception):
         self.item_id = item_id
 
 
-def record_sale_batch(lines, sold_on, client_key=None):
+def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_header=False, user_id=None):
     """Reserve every line atomically, then persist one header and its details."""
     quantities = defaultdict(int)
     for line in lines:
@@ -74,17 +75,26 @@ def record_sale_batch(lines, sold_on, client_key=None):
             )
             for item_id, quantity in quantities.items()
         ])
-        db.session.commit()
-        return remaining_stock
+        db.session.flush()
+        record_audit('transaksi_dibuat', 'transaksi_header', header.id, user_id=user_id,
+                     detail={'jumlah_baris': len(quantities), 'jumlah_unit': sum(quantities.values())})
+        if commit:
+            db.session.commit()
+        return (remaining_stock, header.id) if return_header else remaining_stock
     except Exception:
         db.session.rollback()
         raise
 
 
-def record_sale(item_id, quantity, sold_on):
+def record_sale(item_id, quantity, sold_on, *, commit=True, client_key=None,
+                return_header=False, user_id=None):
     remaining = record_sale_batch(
-        [{'barang_id': item_id, 'jumlah_terjual': quantity}], sold_on
+        [{'barang_id': item_id, 'jumlah_terjual': quantity}], sold_on,
+        client_key=client_key, commit=commit, return_header=return_header, user_id=user_id,
     )
+    if return_header:
+        remaining, header_id = remaining
+        return remaining[item_id], header_id
     return remaining[item_id]
 
 
