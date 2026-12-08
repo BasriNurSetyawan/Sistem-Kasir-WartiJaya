@@ -1,4 +1,4 @@
-from flask import Flask, jsonify
+from flask import Flask, jsonify, send_from_directory
 from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash
@@ -46,6 +46,21 @@ def create_app(test_config=None):
             db.session.rollback()
             app.logger.exception('Health check database gagal')
             return jsonify({'status': 'error', 'database': 'unavailable'}), 503
+
+    @app.get('/manifest.json')
+    def pwa_manifest():
+        return send_from_directory(
+            app.static_folder, 'manifest.json', mimetype='application/manifest+json',
+        )
+
+    @app.get('/sw.js')
+    def pwa_service_worker():
+        response = send_from_directory(
+            app.static_folder, 'sw.js', mimetype='application/javascript',
+        )
+        response.headers['Service-Worker-Allowed'] = '/'
+        response.headers['Cache-Control'] = 'no-cache'
+        return response
 
     # Registrasi Blueprint untuk Routes
     from app.routes import api_bp

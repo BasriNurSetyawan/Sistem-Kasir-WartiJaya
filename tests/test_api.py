@@ -47,6 +47,20 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.json)
         self.assertEqual(response.json, {'status': 'ok', 'database': 'ok'})
 
+    def test_pwa_manifest_is_public_and_valid(self):
+        response = self.client.get('/manifest.json', follow_redirects=False)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, 'application/manifest+json')
+        self.assertEqual(response.json['display'], 'standalone')
+        self.assertEqual(response.json['start_url'], '/')
+
+    def test_pwa_service_worker_is_public_and_root_scoped(self):
+        response = self.client.get('/sw.js', follow_redirects=False)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, 'application/javascript')
+        self.assertEqual(response.headers['Service-Worker-Allowed'], '/')
+        self.assertIn(b"cache: 'no-store'", response.data)
+
     def test_create_app_rejects_short_secret_key(self):
         with self.assertRaisesRegex(RuntimeError, 'minimal 32 karakter'):
             create_app({'SECRET_KEY': 'weak', 'API_TOKEN': 't' * 40})
