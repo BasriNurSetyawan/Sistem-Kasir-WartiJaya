@@ -51,8 +51,14 @@ class ApiTestCase(unittest.TestCase):
         response = self.client.get('/manifest.json', follow_redirects=False)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, 'application/manifest+json')
+        self.assertEqual(response.json['id'], '/')
+        self.assertEqual(response.json['short_name'], 'Warti Jaya')
+        self.assertEqual(response.json['orientation'], 'portrait')
         self.assertEqual(response.json['display'], 'standalone')
         self.assertEqual(response.json['start_url'], '/')
+        self.assertEqual(response.json['scope'], '/')
+        self.assertEqual(response.json['icons'][0]['purpose'], 'any maskable')
+        self.assertEqual(response.json['icons'][1]['purpose'], 'any maskable')
 
     def test_pwa_service_worker_is_public_and_root_scoped(self):
         response = self.client.get('/sw.js', follow_redirects=False)
@@ -60,6 +66,26 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.mimetype, 'application/javascript')
         self.assertEqual(response.headers['Service-Worker-Allowed'], '/')
         self.assertIn(b"cache: 'no-store'", response.data)
+        self.assertIn(b"addEventListener('install'", response.data)
+        self.assertIn(b"addEventListener('activate'", response.data)
+        self.assertIn(b"addEventListener('fetch'", response.data)
+
+    def test_pwa_tags_are_available_on_login_and_authenticated_pages(self):
+        login = self.client.get('/login', follow_redirects=False)
+        self.assertEqual(login.status_code, 200)
+        for tag in (
+            b'<link rel="manifest" href="/manifest.json">',
+            b'<meta name="apple-mobile-web-app-title" content="Warti Jaya">',
+            b'<link rel="apple-touch-icon" sizes="192x192" href="/static/icon-192.png">',
+            b'navigator.serviceWorker.register(\'/sw.js\')',
+        ):
+            self.assertIn(tag, login.data)
+
+        self.login_ui('admin-test', 'Admin-test-password-123!')
+        dashboard = self.client.get('/', follow_redirects=False)
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b'<link rel="manifest" href="/manifest.json">', dashboard.data)
+        self.assertIn(b'navigator.serviceWorker.register(\'/sw.js\')', dashboard.data)
 
     def test_create_app_rejects_short_secret_key(self):
         with self.assertRaisesRegex(RuntimeError, 'minimal 32 karakter'):
