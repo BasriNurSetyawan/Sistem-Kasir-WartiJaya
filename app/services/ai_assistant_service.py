@@ -7,6 +7,7 @@ import logging
 from app import db
 from app.business_time import business_today
 from app.models import AIChatMessage, AIInsight, Barang
+import secrets
 from app.repositories import barang_repository, belanja_repository, transaksi_repository
 from app.services import ai_provider_service, local_nlu_service, prediksi_service, rekap_service
 from app.services.ai_response import SYSTEM_INSTRUCTION, clean_response
@@ -171,7 +172,20 @@ def get_or_generate_inventory_insight(force_refresh=False):
     }
 
 
-def handle_chat_message(user_id, message_text):
+def new_chat_session_id():
+    """Return a short, unguessable identifier for one Copilot conversation."""
+    return secrets.token_urlsafe(32)[:64]
+
+
+def _validated_session_id(session_id):
+    if session_id is None:
+        return None
+    if not isinstance(session_id, str) or not session_id.strip() or len(session_id.strip()) > 64:
+        raise ValueError('session_id harus berupa teks sepanjang 1 sampai 64 karakter.')
+    return session_id.strip()
+
+
+def handle_chat_message(user_id, message_text, session_id=None):
     """Process a chat question from the user with context and store the exchange."""
     if not ai_provider_service.is_ai_enabled():
         raise ai_provider_service.AIProviderDisabledError(
@@ -181,10 +195,12 @@ def handle_chat_message(user_id, message_text):
     clean_text = message_text.strip()
     if not clean_text:
         return {'error': 'Pesan tidak boleh kosong.'}
+    session_id = _validated_session_id(session_id)
 
     # Save user message
     user_msg = AIChatMessage(
         pengguna_id=user_id,
+        session_id=session_id,
         role='user',
         pesan=clean_text,
         sumber='user',
@@ -195,7 +211,7 @@ def handle_chat_message(user_id, message_text):
     # Load recent conversation history (last 8 messages)
     history_records = (
         db.session.query(AIChatMessage)
-        .filter(AIChatMessage.pengguna_id == user_id)
+        .filter(AIChatMessage.pengguna_id == user_id, AIChatMessage.session_id == session_id)
         .order_by(AIChatMessage.dibuat_pada.desc())
         .limit(8)
         .all()
@@ -213,6 +229,7 @@ def handle_chat_message(user_id, message_text):
     # Save assistant response
     assistant_msg = AIChatMessage(
         pengguna_id=user_id,
+        session_id=session_id,
         role='assistant',
         pesan=ai_resp['reply'],
         sumber=ai_resp['sumber'],
@@ -224,18 +241,26 @@ def handle_chat_message(user_id, message_text):
         'reply': assistant_msg.pesan,
         'source': assistant_msg.sumber,
         'created_at': assistant_msg.dibuat_pada.isoformat(),
+        'session_id': session_id,
     }
 
 
-def get_chat_history(limit=20, user_id=None):
+def get_chat_history(limit=20, user_id=None, session_id=None):
     """Retrieve chat history for the Copilot interface."""
-    records = (
-        db.session.query(AIChatMessage)
-        .filter(AIChatMessage.pengguna_id == user_id)
-        .order_by(AIChatMessage.dibuat_pada.desc())
-        .limit(limit)
-        .all()
-    )
+    session_id = _validated_session_id(session_id)
+    query = db.session.query(AIChatMessage).filter(AIChatMessage.pengguna_id == user_id)
+    if session_id is not None:
+        records = query.filter(AIChatMessage.session_id == session_id).order_by(
+            AIChatMessage.dibuat_pada.desc()
+        ).limit(limit).all()
+        # Legacy rows predate session support. Show them until the user starts
+        # adding messages to a new session, without changing those rows.
+        if not records:
+            records = query.filter(AIChatMessage.session_id.is_(None)).order_by(
+                AIChatMessage.dibuat_pada.desc()
+            ).limit(limit).all()
+    else:
+        records = query.order_by(AIChatMessage.dibuat_pada.desc()).limit(limit).all()
     records.reverse()
     return [
         {
@@ -247,6 +272,17 @@ def get_chat_history(limit=20, user_id=None):
         }
         for r in records
     ]
+
+
+def reset_chat_history(user_id=None, session_id=None, all_history=True):
+    """Delete the requested user's chat history atomically."""
+    session_id = _validated_session_id(session_id)
+    query = db.session.query(AIChatMessage).filter(AIChatMessage.pengguna_id == user_id)
+    if not all_history and session_id is not None:
+        query = query.filter(AIChatMessage.session_id == session_id)
+    deleted = query.delete(synchronize_session=False)
+    db.session.commit()
+    return deleted
 
 
 def get_market_basket_data():

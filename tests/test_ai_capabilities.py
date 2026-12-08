@@ -234,6 +234,58 @@ class LocalNLUServiceAndAiTestCase(unittest.TestCase):
         messages = hist_resp.json['messages']
         self.assertGreaterEqual(len(messages), 2)  # 1 user + 1 assistant
 
+    def test_ai_chat_new_session_separates_history_without_deleting_old_messages(self):
+        first = self.client.post('/api/ai/chat/new', headers=self.headers)
+        self.assertEqual(first.status_code, 201)
+        first_session = first.json['session_id']
+        sent = self.client.post('/api/ai/chat', headers=self.headers, json={
+            'message': 'Sesi pertama', 'session_id': first_session,
+        })
+        self.assertEqual(sent.status_code, 200)
+
+        second = self.client.post('/api/ai/chat/new', headers=self.headers)
+        self.assertEqual(second.status_code, 201)
+        second_session = second.json['session_id']
+        self.assertNotEqual(first_session, second_session)
+        old_history = self.client.get(
+            f'/api/ai/chat/history?session_id={first_session}', headers=self.headers,
+        )
+        new_history = self.client.get(
+            f'/api/ai/chat/history?session_id={second_session}', headers=self.headers,
+        )
+        self.assertGreaterEqual(len(old_history.json['messages']), 2)
+        self.assertEqual(new_history.json['messages'], [])
+
+    def test_ai_chat_reset_deletes_history_and_returns_success(self):
+        session_id = self.client.post('/api/ai/chat/new', headers=self.headers).json['session_id']
+        sent = self.client.post('/api/ai/chat', headers=self.headers, json={
+            'message': 'Pesan yang akan dihapus', 'session_id': session_id,
+        })
+        self.assertEqual(sent.status_code, 200)
+        reset = self.client.delete('/api/ai/chat/history', headers=self.headers, json={
+            'all_history': True,
+        })
+        self.assertEqual(reset.status_code, 200)
+        self.assertTrue(reset.json['success'])
+        self.assertGreaterEqual(reset.json['deleted'], 2)
+        history = self.client.get(
+            f'/api/ai/chat/history?session_id={session_id}', headers=self.headers,
+        )
+        self.assertEqual(history.json['messages'], [])
+
+    def test_ai_copilot_chat_actions_are_present_in_base_template(self):
+        template = (Path(__file__).resolve().parents[1] / 'app' / 'templates' / 'base.html').read_text(encoding='utf-8')
+        for marker in (
+            'id="aiChatActionsBtn"',
+            'id="aiNewChatBtn"',
+            'Chat Baru',
+            'id="aiResetChatBtn"',
+            'Reset Riwayat Chat',
+            "fetch('/ai/chat/new'",
+            "method: 'DELETE'",
+        ):
+            self.assertIn(marker, template)
+
     def test_ai_chat_endpoint_sanitizes_provider_output(self):
         with patch(
             'app.routes.ai.ai_assistant_service.handle_chat_message',

@@ -143,6 +143,7 @@ class AIChatMessage(db.Model):
     __tablename__ = 'ai_chat_message'
     id = db.Column(db.Integer, primary_key=True)
     pengguna_id = db.Column(db.Integer, db.ForeignKey('pengguna.id'), nullable=True)
+    session_id = db.Column(db.String(64), nullable=True, index=True)
     role = db.Column(db.String(20), nullable=False)  # 'user' atau 'assistant'
     pesan = db.Column(db.Text, nullable=False)
     sumber = db.Column(db.String(50), nullable=False, default='gemini')

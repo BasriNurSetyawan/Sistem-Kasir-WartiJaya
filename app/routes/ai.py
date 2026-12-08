@@ -1,8 +1,9 @@
 """REST API routes for AI insights, Copilot chat, and market basket analysis."""
 
-from flask import current_app, jsonify, request
+from flask import current_app, jsonify, request, session
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import db
 from app.routes import api_bp
 from app.schemas import json_object
 from app.services import ai_assistant_service, ai_provider_service
@@ -19,6 +20,8 @@ def ai_insight_restok():
         return jsonify(data), 200
     except AIProviderError as exc:
         return jsonify({'error': str(exc), 'ai_provider': ai_provider_service.get_ai_provider()}), 503
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat AI insight restok')
         return jsonify({'error': 'Insight AI gagal dimuat.'}), 500
@@ -34,11 +37,17 @@ def ai_chat():
         message = message.strip()
         if len(message) > 2000:
             return jsonify({'error': 'message maksimal 2000 karakter.'}), 400
+        session_id = body.get('session_id')
+        if session_id is None:
+            session_id = session.get('ai_chat_session_id') or ai_assistant_service.new_chat_session_id()
+            session['ai_chat_session_id'] = session_id
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
 
     try:
-        response = ai_assistant_service.handle_chat_message(user_id=None, message_text=message)
+        response = ai_assistant_service.handle_chat_message(
+            user_id=None, message_text=message, session_id=session_id,
+        )
         if response.get('reply'):
             response['reply'] = clean_response(response['reply'])
         return jsonify(response), 200
@@ -52,14 +61,43 @@ def ai_chat():
 @api_bp.route('/ai/chat/history', methods=['GET'])
 def ai_chat_history():
     try:
-        history = ai_assistant_service.get_chat_history()
+        session_id = request.args.get('session_id') or session.get('ai_chat_session_id')
+        if session_id is None:
+            session_id = ai_assistant_service.new_chat_session_id()
+            session['ai_chat_session_id'] = session_id
+        history = ai_assistant_service.get_chat_history(session_id=session_id)
         for message in history:
             if message.get('role') == 'assistant':
                 message['pesan'] = clean_response(message.get('pesan'))
-        return jsonify({'messages': history}), 200
+        return jsonify({'messages': history, 'session_id': session_id}), 200
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat riwayat AI chat')
         return jsonify({'error': 'Riwayat chat gagal dimuat.'}), 500
+
+
+@api_bp.post('/ai/chat/new')
+def ai_chat_new():
+    session_id = ai_assistant_service.new_chat_session_id()
+    session['ai_chat_session_id'] = session_id
+    return jsonify({'success': True, 'session_id': session_id}), 201
+
+
+@api_bp.delete('/ai/chat/history')
+def ai_chat_reset():
+    try:
+        body = request.get_json(silent=True) or {}
+        session_id = body.get('session_id') or request.args.get('session_id')
+        deleted = ai_assistant_service.reset_chat_history(
+            session_id=session_id,
+            all_history=body.get('all_history', True),
+        )
+        return jsonify({'success': True, 'deleted': deleted}), 200
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Gagal menghapus riwayat AI chat')
+        return jsonify({'error': 'Riwayat chat gagal dihapus.'}), 500
 
 
 @api_bp.route('/ai/basket-analysis', methods=['GET'])

@@ -572,13 +572,19 @@ def ui_ai_chat():
     message = message.strip()
     if len(message) > 2000:
         return jsonify({'error': 'Pesan maksimal 2000 karakter.'}), 400
+    session_id = data.get('session_id') or session.get('ai_chat_session_id')
+    if session_id is None:
+        session_id = ai_assistant_service.new_chat_session_id()
+        session['ai_chat_session_id'] = session_id
     try:
         response = ai_assistant_service.handle_chat_message(
-            user_id=session.get('user_id'), message_text=message
+            user_id=session.get('user_id'), message_text=message, session_id=session_id,
         )
         return jsonify(response), 200
     except AIProviderError as exc:
         return jsonify({'error': str(exc), 'ai_provider': ai_provider_service.get_ai_provider()}), 503
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memproses pesan AI chat UI')
         return jsonify({'error': 'Percakapan AI gagal diproses.'}), 500
@@ -587,11 +593,34 @@ def ui_ai_chat():
 @ui_bp.get('/ai/chat/history')
 def ui_ai_chat_history():
     try:
-        history = ai_assistant_service.get_chat_history(user_id=session.get('user_id'))
-        return jsonify({'messages': history}), 200
+        session_id = request.args.get('session_id') or session.get('ai_chat_session_id')
+        if session_id is None:
+            session_id = ai_assistant_service.new_chat_session_id()
+            session['ai_chat_session_id'] = session_id
+        history = ai_assistant_service.get_chat_history(
+            user_id=session.get('user_id'), session_id=session_id,
+        )
+        return jsonify({'messages': history, 'session_id': session_id}), 200
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat riwayat AI chat UI')
         return jsonify({'error': 'Riwayat chat gagal dimuat.'}), 500
+
+
+@ui_bp.post('/ai/chat/new')
+def ui_ai_chat_new():
+    session['ai_chat_session_id'] = ai_assistant_service.new_chat_session_id()
+    return jsonify({'success': True, 'session_id': session['ai_chat_session_id']}), 201
+
+
+@ui_bp.delete('/ai/chat/history')
+def ui_ai_chat_reset():
+    try:
+        deleted = ai_assistant_service.reset_chat_history(user_id=session.get('user_id'))
+        return jsonify({'success': True, 'deleted': deleted}), 200
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Gagal menghapus riwayat AI chat UI')
+        return jsonify({'error': 'Riwayat chat gagal dihapus.'}), 500
 
 
 @ui_bp.post('/ai/cross-sell')
