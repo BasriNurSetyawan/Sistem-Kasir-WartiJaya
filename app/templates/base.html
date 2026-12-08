@@ -215,8 +215,12 @@
 </head>
 <body>
 <div class="shell">
-  <aside class="sidebar">
-    <a class="brand" href="{{ url_for('ui.dashboard') }}"><span class="brand-mark">WJ</span><span>Toko <b>Warti Jaya</b><small>POS &amp; operasional</small></span></a>
+  <aside class="sidebar" id="primarySidebar">
+    <div class="sidebar-header">
+      <a class="brand" href="{{ url_for('ui.dashboard') }}"><span class="brand-mark">WJ</span><span>Toko <b>Warti Jaya</b><small>POS &amp; operasional</small></span></a>
+      <button type="button" class="nav-toggle" aria-label="Buka menu" aria-expanded="false" aria-controls="primaryNavigation">☰</button>
+    </div>
+    <div class="nav-menu" id="primaryNavigation">
     <div class="nav-label">MENU UTAMA</div>
     <nav class="nav">
       <a class="{{ 'active' if request.endpoint == 'ui.dashboard' else '' }}" href="{{ url_for('ui.dashboard') }}"><span>⌂</span> Ringkasan</a>
@@ -234,6 +238,7 @@
       <div class="online"><i></i> Sistem aktif &middot; AI Siap</div>
       <div class="user-chip"><div class="avatar">{{ current_user.username[:1]|upper }}</div><div><b>{{ current_user.username }}</b><small>{{ 'Administrator' if current_user.role == 'admin' else 'Kasir' }}</small></div></div>
       <form method="post" action="{{ url_for('ui.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout" type="submit">Keluar <span>↗</span></button></form>
+    </div>
     </div>
   </aside>
   <main class="main">
@@ -393,6 +398,38 @@ document.addEventListener('DOMContentLoaded', function () {
       sendBtn.disabled = false;
       appendMessage('Koneksi terganggu. Silakan coba kembali.', 'assistant', 'sistem');
     });
+  });
+});
+</script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  const sidebar = document.getElementById('primarySidebar');
+  const toggle = sidebar && sidebar.querySelector('.nav-toggle');
+  const menu = document.getElementById('primaryNavigation');
+  if (!sidebar || !toggle || !menu) return;
+
+  function closeMenu() {
+    sidebar.classList.remove('is-open');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-label', 'Buka menu');
+  }
+
+  toggle.addEventListener('click', function () {
+    const isOpen = sidebar.classList.toggle('is-open');
+    toggle.setAttribute('aria-expanded', String(isOpen));
+    toggle.setAttribute('aria-label', isOpen ? 'Tutup menu' : 'Buka menu');
+  });
+  document.addEventListener('click', function (event) {
+    if (!sidebar.contains(event.target)) closeMenu();
+  });
+  menu.addEventListener('click', function (event) {
+    if (event.target.closest('a, button[type="submit"]')) closeMenu();
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') closeMenu();
+  });
+  window.addEventListener('resize', function () {
+    if (window.innerWidth > 768) closeMenu();
   });
 });
 </script>
