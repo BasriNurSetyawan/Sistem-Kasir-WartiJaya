@@ -161,6 +161,11 @@ class LocalNLUEngine:
 
     def generate_response(self, user_query, store_context):
         """Synthesize natural, data-grounded Indonesian response locally."""
+        if re.search(r'\b(laba|untung|keuntungan)\b', user_query.lower()):
+            amount = store_context.get('estimasi_laba', '0.00')
+            method = store_context.get('estimasi_laba_metode', 'harga jual dikurangi harga beli')
+            return (f'Estimasi laba {method} dari penjualan tercatat adalah Rp {amount}. '
+                    'Angka ini belum termasuk biaya operasional di luar barang.')
         catalog = store_context.get('all_items', []) or store_context.get('barang_kritis', [])
         mentioned_product = self.find_mentioned_product(user_query, catalog)
 

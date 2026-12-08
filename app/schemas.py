@@ -54,10 +54,15 @@ def new_item(data):
     name = data.get('nama_barang')
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
         raise ValueError('nama_barang wajib berupa teks sepanjang 1 sampai 100 karakter.')
+    barcode = data.get('kode_barcode') or ''
+    if not isinstance(barcode, str) or len(barcode.strip()) > 100:
+        raise ValueError('kode_barcode harus berupa teks maksimal 100 karakter.')
     return {
         'nama_barang': name.strip(),
         'stok': integer(data.get('stok'), 'stok'),
         'harga': price(data.get('harga')),
+        'harga_beli': price(data.get('harga_beli', 0) or 0),
+        'kode_barcode': barcode.strip() or None,
     }
 
 

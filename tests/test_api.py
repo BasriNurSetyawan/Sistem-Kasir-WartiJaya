@@ -238,6 +238,84 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json['dari'], business_today().isoformat())
 
+    def test_barcode_search_safety_buffer_and_whatsapp_rendering(self):
+        item_id = self.create_item(stock=8, price=10, name='Teh Barcode')
+        with self.app.app_context():
+            item = db.session.get(Barang, item_id)
+            item.kode_barcode = '8991234567890'
+            item.harga_beli = Decimal('5.00')
+            db.session.commit()
+        self.login_ui('admin-test', 'Admin-test-password-123!')
+        sale_page = self.client.get('/transaksi').data
+        self.assertIn(b'Nomor WA Pembeli (Opsional', sale_page)
+        self.assertIn(b'Sinkronkan Sekarang', sale_page)
+        self.assertIn(b'Kirim Struk via WhatsApp', sale_page)
+        found = self.client.get('/transaksi/saran-barang?q=8991234567890')
+        self.assertEqual(found.status_code, 200)
+        self.assertEqual(found.json['items'][0]['id'], item_id)
+        self.assertIn(b'kirimStrukWhatsApp', self.client.get('/static/app.js').data)
+        self.assertIn(b'Scan Barcode', self.client.get('/barang').data)
+        self.assertEqual(self.client.post('/api/transaksi', json={
+            'barang_id': item_id, 'jumlah_terjual': 2,
+        }, headers=self.headers).status_code, 201)
+        plan = self.client.get('/api/prediksi/restok?buffer=10', headers=self.headers)
+        self.assertEqual(plan.status_code, 200)
+        row = next(x for x in plan.json['barang'] if x['barang_id'] == item_id)
+        self.assertEqual(row['persentase_safety_stock'], 10)
+        self.assertEqual(row['stok_target_7_hari'], row['prediksi_penjualan'] + row['buffer_adaptif'] + row['buffer_safety_stock'])
+        self.assertIn(b'Struk WA', self.client.get('/rekap').data)
+
+    def test_admin_backup_and_csv_are_restricted_and_downloadable(self):
+        self.assertEqual(self.client.get('/admin/backup').status_code, 401)
+        self.login_ui('cashier-test', 'Cashier-test-password-123!')
+        self.assertEqual(self.client.get('/admin/backup').status_code, 403)
+        page = self.client.get('/logout')
+        self.assertEqual(page.status_code, 405)
+        csrf = re.search(rb'name="csrf_token" value="([^"]+)"', self.client.get('/login').data).group(1).decode()
+        self.client.post('/login', data={'csrf_token': csrf, 'username': 'admin-test', 'password': 'Admin-test-password-123!'})
+        backup = self.client.get('/admin/backup')
+        self.assertEqual(backup.status_code, 200)
+        self.assertIn(b'SQLite format 3', backup.data[:16])
+        self.assertIn('backup_warti_jaya_', backup.headers['Content-Disposition'])
+        csv_export = self.client.get('/admin/rekap.csv')
+        self.assertEqual(csv_export.status_code, 200)
+        self.assertIn(b'tanggal,total_transaksi', csv_export.data)
+
+    def test_local_copilot_estimates_profit_and_explains_exclusions(self):
+        from algorithm.local_nlu import LocalNLUEngine
+        from app.services.ai_assistant_service import estimate_lifetime_profit
+        item_id = self.create_item(stock=5, price=10, name='Margin Test')
+        with self.app.app_context():
+            item = db.session.get(Barang, item_id)
+            item.harga_beli = Decimal('5.00')
+            db.session.add(Transaksi(barang_id=item_id, jumlah_terjual=3,
+                                     harga_satuan=Decimal('10.00'), tanggal=business_today()))
+            db.session.commit()
+            amount, method = estimate_lifetime_profit([item])
+        self.assertEqual(amount, Decimal('15.00'))
+        self.assertEqual(method, 'harga_beli per barang')
+        context = {'all_items': [], 'estimasi_laba': '15.00', 'estimasi_laba_metode': 'harga_beli per barang'}
+        answer = LocalNLUEngine().generate_response('Berapa untung bersih?', context)
+        self.assertIn('Rp 15.00', answer)
+        self.assertIn('belum termasuk biaya operasional di luar barang', answer)
+
+    def test_browser_transaction_endpoint_is_idempotent_for_offline_retries(self):
+        item_id = self.create_item(stock=5, price=100, name='Offline Item')
+        self.login_ui('admin-test', 'Admin-test-password-123!')
+        page = self.client.get('/transaksi')
+        csrf = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+        payload = {'client_key': 'offline-retry-key', 'csrf_token': csrf,
+                   'items': [{'barang_id': item_id, 'jumlah_terjual': 2}],
+                   'tanggal': business_today().isoformat()}
+        first = self.client.post('/transaksi/simpan', json=payload, headers={'X-CSRF-Token': csrf})
+        second = self.client.post('/transaksi/simpan', json=payload, headers={'X-CSRF-Token': csrf})
+        self.assertEqual(first.status_code, 201, first.json)
+        self.assertEqual(second.status_code, 201, second.json)
+        self.assertEqual(first.json['kode'], second.json['kode'])
+        with self.app.app_context():
+            self.assertEqual(db.session.get(Barang, item_id).stok, 3)
+            self.assertEqual(TransaksiHeader.query.count(), 1)
+
     def test_daily_revenue_uses_sale_time_price_snapshot(self):
         item_id = self.create_item(stock=5, price=12.50)
         today = business_today()

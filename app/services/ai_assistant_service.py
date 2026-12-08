@@ -16,6 +16,26 @@ from algorithm.market_basket import analyze_market_baskets, get_cross_sell_sugge
 logger = logging.getLogger(__name__)
 
 
+def estimate_lifetime_profit(all_items=None):
+    """Estimate historical gross profit from current purchase prices, or purchase ledgers."""
+    from sqlalchemy import func
+    from app.models import DetailBelanja, DetailTransaksi, RekapBelanja, Transaksi
+
+    all_items = all_items if all_items is not None else barang_repository.list_all_items()
+    cost_by_item = {item.id: Decimal(str(item.harga_beli or 0)) for item in all_items}
+    sales_rows = db.session.query(DetailTransaksi.barang_id, DetailTransaksi.jumlah_terjual,
+                                  DetailTransaksi.harga_satuan).all()
+    sales_rows += db.session.query(Transaksi.barang_id, Transaksi.jumlah_terjual,
+                                   Transaksi.harga_satuan).all()
+    if any(cost_by_item.values()):
+        amount = sum((Decimal(str(price)) - cost_by_item.get(item_id, Decimal('0'))) * qty
+                     for item_id, qty, price in sales_rows)
+        return amount, 'harga_beli per barang'
+    revenue = sum((Decimal(str(price)) * qty for _, qty, price in sales_rows), Decimal('0'))
+    expenses = db.session.query(func.coalesce(func.sum(RekapBelanja.total), 0)).scalar()
+    return revenue - Decimal(str(expenses or 0)), 'omzet dikurangi total nota belanja'
+
+
 def get_product_clustering_data():
     """Cluster store products based on sales velocity, turnover, and revenue using K-Means."""
     from algorithm.product_clustering import cluster_products
@@ -43,6 +63,7 @@ def get_live_store_context():
     today = business_today()
     all_items = barang_repository.list_all_items()
     report_today = rekap_service.daily_report(today, today)
+    profit, profit_method = estimate_lifetime_profit(all_items)
 
     # Restock plan with empirical accuracy metrics
     plan = prediksi_service.restock_plan(today)
@@ -68,6 +89,8 @@ def get_live_store_context():
         'penjualan_hari_ini_transaksi': report_today.get('total_transaksi', 0),
         'penjualan_hari_ini_unit': report_today.get('jumlah_terjual', 0),
         'penjualan_hari_ini_omzet': report_today.get('total_penghasilan', '0.00'),
+        'estimasi_laba': f'{profit:.2f}',
+        'estimasi_laba_metode': profit_method,
         'total_barang_restok': plan.get('jumlah_barang_direstok', 0),
         'estimasi_biaya_restok': plan.get('total_anggaran_restok_formatted', '0.00'),
         'barang_kritis': plan.get('barang_kritis', [])[:10],

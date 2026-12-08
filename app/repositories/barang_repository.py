@@ -32,7 +32,8 @@ def search_items(query, limit=10):
     escaped_query = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     return db.session.scalars(
         db.select(Barang)
-        .where(Barang.nama_barang.ilike(f'%{escaped_query}%', escape='\\'))
+        .where(db.or_(Barang.nama_barang.ilike(f'%{escaped_query}%', escape='\\'),
+                      Barang.kode_barcode == query.strip()))
         .order_by(Barang.nama_barang, Barang.id)
         .limit(limit)
     ).all()

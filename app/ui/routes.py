@@ -2,11 +2,14 @@ from decimal import Decimal, InvalidOperation
 import json
 import hmac
 import secrets
+import io
+import sqlite3
+from datetime import datetime
 from functools import wraps
 
 from flask import (
     abort, current_app, flash, g, jsonify, redirect, render_template, request, session,
-    url_for,
+    url_for, send_file,
 )
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -48,6 +51,8 @@ def protect_ui():
             abort(400)
     if request.endpoint == 'ui.login':
         return None
+    if request.endpoint in ('ui.admin_backup', 'ui.admin_export_csv') and not session.get('user_id'):
+        abort(401)
     if not session.get('user_id'):
         return redirect(url_for('ui.login'))
     user = get_by_id(session['user_id'])
@@ -129,6 +134,8 @@ def barang():
                 'nama_barang': request.form.get('nama_barang'),
                 'stok': int(request.form.get('stok', '')),
                 'harga': Decimal(request.form.get('harga', '')),
+                'harga_beli': Decimal(request.form.get('harga_beli') or '0'),
+                'kode_barcode': request.form.get('kode_barcode', ''),
             })
             barang_service.create_item(values)
             flash('Barang berhasil ditambahkan.', 'success')
@@ -157,6 +164,8 @@ def _item_form_values():
         'nama_barang': request.form.get('nama_barang'),
         'stok': integer(int(request.form.get('stok', '')), 'stok'),
         'harga': Decimal(request.form.get('harga', '')),
+        'harga_beli': Decimal(request.form.get('harga_beli') or '0'),
+        'kode_barcode': request.form.get('kode_barcode', ''),
     })
 
 
@@ -229,6 +238,47 @@ def pengguna():
         current_app.logger.exception('Gagal memuat akun')
         users = []
     return render_template('pengguna.html', users=users)
+
+
+@ui_bp.get('/admin/backup')
+@admin_required
+def admin_backup():
+    if request.args.get('format', 'db') == 'csv':
+        return redirect(url_for('ui.admin_export_csv'))
+    if request.args.get('format', 'db') != 'db':
+        abort(400)
+    if db.engine.dialect.name != 'sqlite':
+        abort(501, 'Backup langsung hanya tersedia untuk SQLite.')
+    raw_source = db.engine.raw_connection()
+    source = raw_source.driver_connection
+    target = sqlite3.connect(':memory:')
+    try:
+        source.backup(target)
+        payload = io.BytesIO()
+        payload.write(target.serialize())
+        payload.seek(0)
+    finally:
+        target.close()
+        raw_source.close()
+    filename = f"backup_warti_jaya_{datetime.now().strftime('%Y%m%d')}.db"
+    return send_file(payload, mimetype='application/vnd.sqlite3', as_attachment=True, download_name=filename)
+
+
+@ui_bp.get('/admin/rekap.csv')
+@admin_required
+def admin_export_csv():
+    end = parse_date(request.args['sampai'], 'sampai') if 'sampai' in request.args else business_today()
+    start = parse_date(request.args['dari'], 'dari') if 'dari' in request.args else end
+    start, end = report_args({'dari': start.isoformat(), 'sampai': end.isoformat()}, business_today(), 366)
+    report = rekap_service.daily_report(start, end)
+    output = io.StringIO(newline='')
+    import csv
+    writer = csv.writer(output)
+    writer.writerow(['tanggal', 'total_transaksi', 'jumlah_terjual', 'total_penghasilan'])
+    for row in report['harian']:
+        writer.writerow([row['tanggal'], row['total_transaksi'], row['jumlah_terjual'], row['total_penghasilan']])
+    return send_file(io.BytesIO(output.getvalue().encode('utf-8-sig')), mimetype='text/csv; charset=utf-8',
+                     as_attachment=True, download_name=f'rekap_warti_jaya_{start:%Y%m%d}_{end:%Y%m%d}.csv')
 
 
 @ui_bp.post('/pengguna/<int:user_id>/aktif')
@@ -350,6 +400,53 @@ def transaksi():
     return render_template('transaksi.html', items_available=items_available, recent_sales=recent_sales)
 
 
+@ui_bp.post('/transaksi/simpan')
+def simpan_transaksi_json():
+    data = request.get_json(silent=True) or {}
+    try:
+        lines = data.get('items')
+        if not isinstance(lines, list) or not lines or len(lines) > 100:
+            raise ValueError('Keranjang harus berisi 1 sampai 100 barang.')
+        parsed = [{
+            'barang_id': integer(line.get('barang_id'), 'barang_id', minimum=1),
+            'jumlah_terjual': integer(line.get('jumlah_terjual'), 'jumlah_terjual', minimum=1),
+        } for line in lines if isinstance(line, dict)]
+        if len(parsed) != len(lines):
+            raise ValueError('Baris keranjang tidak valid.')
+        sold_on = parse_date(data['tanggal'], 'tanggal') if data.get('tanggal') else business_today()
+        if sold_on > business_today():
+            raise ValueError('Tanggal tidak boleh berada di masa depan.')
+        client_key = data.get('client_key')
+        if not isinstance(client_key, str) or not 1 <= len(client_key) <= 64:
+            raise ValueError('Kunci transaksi client_key tidak valid.')
+        from sqlalchemy.orm import joinedload
+        from app.models import DetailTransaksi, TransaksiHeader
+        header = db.session.query(TransaksiHeader).options(
+            joinedload(TransaksiHeader.detail).joinedload(DetailTransaksi.barang)
+        ).filter_by(client_key=client_key).first()
+        if header is None:
+            transaksi_service.record_sale_batch(parsed, sold_on, client_key=client_key)
+            header = db.session.query(TransaksiHeader).options(
+                joinedload(TransaksiHeader.detail).joinedload(DetailTransaksi.barang)
+            ).filter_by(client_key=client_key).first()
+        return jsonify({
+            'id': header.id, 'kode': f'TRX-{header.id}', 'tanggal': header.dibuat_pada.isoformat(),
+            'items': [{'nama_barang': d.barang.nama_barang, 'jumlah_terjual': d.jumlah_terjual,
+                       'subtotal': str(d.harga_satuan * d.jumlah_terjual)} for d in header.detail],
+            'total': str(sum(d.harga_satuan * d.jumlah_terjual for d in header.detail)),
+        }), 201
+    except (ValueError, TypeError) as exc:
+        return jsonify({'error': str(exc)}), 400
+    except ItemNotFound:
+        return jsonify({'error': 'Barang tidak ditemukan.'}), 404
+    except InsufficientStock as exc:
+        return jsonify({'error': f'Stok tidak mencukupi. Sisa stok: {exc.remaining}'}), 400
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Gagal menyimpan transaksi dari browser')
+        return jsonify({'error': 'Transaksi gagal disimpan.'}), 500
+
+
 @ui_bp.get('/transaksi/saran-barang')
 def saran_barang_transaksi():
     query = request.args.get('q', '').strip()
@@ -383,7 +480,8 @@ def rekap():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat rekap melalui UI')
         report = None
-    return render_template('rekap.html', report=report)
+    receipts = transaksi_service.latest_receipts(50)
+    return render_template('rekap.html', report=report, receipts=receipts)
 
 
 @ui_bp.route('/belanja', methods=['GET'])
@@ -405,7 +503,14 @@ def belanja():
 @ui_bp.route('/prediksi', methods=['GET'])
 def prediksi():
     try:
-        plan = restock_plan(business_today())
+        safety_buffer = int(request.args.get('buffer', '10'))
+        if not 0 <= safety_buffer <= 50:
+            raise ValueError
+    except (ValueError, TypeError):
+        flash('Buffer safety stock harus antara 0% dan 50%.', 'error')
+        safety_buffer = 10
+    try:
+        plan = restock_plan(business_today(), safety_buffer)
         basket_data = ai_assistant_service.get_market_basket_data()
         anomalies = ai_assistant_service.get_store_anomalies()
         clustering_data = ai_assistant_service.get_product_clustering_data()
@@ -419,6 +524,7 @@ def prediksi():
     return render_template(
         'prediksi.html',
         plan=plan,
+        safety_buffer=safety_buffer,
         basket_data=basket_data,
         anomalies=anomalies,
         clustering_data=clustering_data,

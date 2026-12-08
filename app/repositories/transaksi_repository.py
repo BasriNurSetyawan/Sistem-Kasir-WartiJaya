@@ -1,4 +1,5 @@
 from collections import defaultdict
+from decimal import Decimal
 from types import SimpleNamespace
 
 from sqlalchemy import func, select, update
@@ -18,7 +19,7 @@ class InsufficientStock(Exception):
         self.item_id = item_id
 
 
-def record_sale_batch(lines, sold_on):
+def record_sale_batch(lines, sold_on, client_key=None):
     """Reserve every line atomically, then persist one header and its details."""
     quantities = defaultdict(int)
     for line in lines:
@@ -61,7 +62,7 @@ def record_sale_batch(lines, sold_on):
                 select(Barang.stok).where(Barang.id == item_id)
             )
 
-        header = TransaksiHeader(tanggal=sold_on)
+        header = TransaksiHeader(tanggal=sold_on, client_key=client_key)
         db.session.add(header)
         db.session.flush()
         db.session.add_all([
@@ -170,6 +171,26 @@ def latest_sales(limit=8):
     ]
     entries.sort(key=lambda entry: entry[:3], reverse=True)
     return [entry[3] for entry in entries[:limit]]
+
+
+def latest_receipts(limit=50):
+    headers = (db.session.query(TransaksiHeader).options(joinedload(TransaksiHeader.detail).joinedload(DetailTransaksi.barang))
+               .order_by(TransaksiHeader.tanggal.desc(), TransaksiHeader.id.desc()).limit(limit).all())
+    receipts = []
+    for header in headers:
+        lines = [{'nama_barang': line.barang.nama_barang, 'jumlah_terjual': line.jumlah_terjual,
+                  'subtotal': str(line.harga_satuan * line.jumlah_terjual)} for line in header.detail]
+        receipts.append({'id': header.id, 'kode': f'TRX-{header.id}', 'tanggal': header.dibuat_pada.isoformat(),
+                         'items': lines, 'total': str(sum(Decimal(line['subtotal']) for line in lines))})
+    legacy = db.session.query(Transaksi).options(joinedload(Transaksi.barang)).order_by(
+        Transaksi.tanggal.desc(), Transaksi.id.desc()).limit(limit).all()
+    for sale in legacy:
+        subtotal = Decimal(str(sale.harga_satuan)) * sale.jumlah_terjual
+        receipts.append({'id': sale.id, 'kode': f'LEG-{sale.id}', 'tanggal': sale.tanggal.isoformat(),
+                         'items': [{'nama_barang': sale.barang.nama_barang if sale.barang else 'Barang',
+                                    'jumlah_terjual': sale.jumlah_terjual, 'subtotal': str(subtotal)}],
+                         'total': str(subtotal)})
+    return sorted(receipts, key=lambda row: (row['tanggal'], row['id']), reverse=True)[:limit]
 
 
 def get_all_receipt_itemsets():

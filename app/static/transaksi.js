@@ -256,6 +256,79 @@
       status.textContent = 'Tambahkan minimal satu barang sebelum menyimpan transaksi.';
     }
   });
+  const waInput = document.getElementById('buyer-wa');
+  const paidInput = document.getElementById('buyer-paid');
+  const queueStatus = document.getElementById('offline-queue-status');
+  const syncButton = document.getElementById('sync-pending-sales');
+  const receiptButton = document.getElementById('whatsapp-send');
+  const QUEUE_KEY = 'warti-jaya-pending-sales-v1';
+  const readQueue = () => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; } };
+  const writeQueue = queue => { localStorage.setItem(QUEUE_KEY, JSON.stringify(queue)); updateQueueStatus(); };
+  const registerBackgroundSync = async () => {
+    try { const registration = await navigator.serviceWorker?.ready; await registration?.sync?.register('warti-jaya-pending-sales'); } catch { /* Online event and manual sync remain available. */ }
+  };
+  const updateQueueStatus = () => {
+    const count = readQueue().length;
+    queueStatus.textContent = count ? `Menunggu Koneksi (Offline) · ${count} transaksi tertunda` : (navigator.onLine ? 'Semua transaksi tersinkron.' : 'Offline');
+  };
+  const saveTransaction = async pending => {
+    const response = await fetch('/transaksi/simpan', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+      body: JSON.stringify({ ...pending, csrf_token: csrfToken })
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.error || 'Transaksi gagal disimpan.');
+    }
+    return response.json();
+  };
+  const flushQueue = async () => {
+    if (!navigator.onLine) { updateQueueStatus(); return; }
+    let queue = readQueue();
+    while (queue.length) {
+      try {
+        const pending = queue[0];
+        const receipt = await saveTransaction(pending);
+        queue = queue.slice(1); writeQueue(queue);
+        showReceipt(receipt, pending);
+      } catch { queueStatus.textContent = `Menunggu Koneksi (Offline) · ${queue.length} transaksi tertunda`; return; }
+    }
+  };
+  const showReceipt = (receipt, pending) => {
+    const payload = { ...receipt, items: receipt.items, bayar: pending.bayar || undefined,
+      kembalian: pending.bayar ? Math.max(0, Number(pending.bayar) - Number(receipt.total)) : undefined,
+      nomor_wa: pending.nomor_wa || '' };
+    queueStatus.textContent = `Transaksi ${receipt.kode} berhasil disimpan.`;
+    receiptButton.hidden = false;
+    receiptButton.onclick = () => window.kirimStrukWhatsApp(payload);
+    cart.clear(); renderCart();
+  };
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!cart.size) return;
+    const pending = { client_key: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      items: [...cart.values()].map(line => ({ barang_id: line.barang_id, jumlah_terjual: line.jumlah_terjual })),
+      tanggal: form.querySelector('[name="tanggal"]').value, nomor_wa: waInput.value.trim(), bayar: paidInput.value || '' };
+    try {
+      const receipt = await saveTransaction(pending);
+      showReceipt(receipt, pending);
+    } catch (error) {
+      if (!navigator.onLine || error instanceof TypeError) {
+        const queue = readQueue(); queue.push(pending); writeQueue(queue);
+        registerBackgroundSync();
+        queueStatus.textContent = `Menunggu Koneksi (Offline) · ${queue.length} transaksi tersimpan di browser.`;
+      } else {
+        queueStatus.textContent = error.message;
+      }
+    }
+  });
+  syncButton.addEventListener('click', flushQueue);
+  window.addEventListener('online', flushQueue);
+  navigator.serviceWorker?.addEventListener('message', event => {
+    if (event.data?.type === 'SYNC_PENDING_SALES') flushQueue();
+  });
+  updateQueueStatus();
   quantityInput.addEventListener('input', () => quantityInput.setCustomValidity(''));
   renderCart();
 })();

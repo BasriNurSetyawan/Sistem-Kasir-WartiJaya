@@ -8,6 +8,8 @@ class Barang(db.Model):
     nama_barang = db.Column(db.String(100), nullable=False)
     stok = db.Column(db.Integer, nullable=False, default=0)
     harga = db.Column(db.Numeric(14, 2), nullable=False)
+    harga_beli = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    kode_barcode = db.Column(db.String(100), unique=True, nullable=True)
     __table_args__ = (
         db.CheckConstraint('stok >= 0', name='ck_barang_stok_nonnegative'),
         db.CheckConstraint('harga >= 0', name='ck_barang_harga_nonnegative'),
@@ -40,6 +42,7 @@ class TransaksiHeader(db.Model):
         db.DateTime(timezone=True), nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+    client_key = db.Column(db.String(64), nullable=True, unique=True)
     detail = db.relationship(
         'DetailTransaksi', back_populates='transaksi', cascade='all, delete-orphan',
         lazy=True,

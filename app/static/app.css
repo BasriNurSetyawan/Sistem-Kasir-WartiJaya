@@ -121,3 +121,6 @@
     box-shadow: 0 5px 16px rgba(19, 134, 108, .24);
   }
 }
+ .whatsapp-button { background: #168a55; color: #fff; border: 0; }
+ .scanner-box { width: 100%; max-width: 420px; margin: 10px 0; }
+ #offline-queue-status { color: #9a5800; font-weight: 700; }

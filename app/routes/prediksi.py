@@ -1,4 +1,4 @@
-from flask import current_app, jsonify
+from flask import current_app, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.business_time import business_today
@@ -13,7 +13,12 @@ from app.services.prediksi_service import (
 @api_bp.route('/prediksi/restok', methods=['GET'])
 def rekomendasi_restock():
     try:
-        return jsonify(restock_plan(business_today())), 200
+        raw_buffer = request.args.get('buffer', '0')
+        if not raw_buffer.isdigit():
+            raise ValueError('Buffer safety stock harus berupa bilangan bulat 0 sampai 50.')
+        return jsonify(restock_plan(business_today(), int(raw_buffer))), 200
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
     except SQLAlchemyError:
         current_app.logger.exception('Gagal membuat rekomendasi restok')
         return jsonify({'error': 'Rekomendasi restok gagal dibuat.'}), 500

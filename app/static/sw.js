@@ -1,4 +1,4 @@
-const CACHE_NAME = 'warti-jaya-static-v1';
+const CACHE_NAME = 'warti-jaya-static-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -11,6 +11,14 @@ self.addEventListener('activate', (event) => {
       .filter((name) => name.startsWith('warti-jaya-static-') && name !== CACHE_NAME)
       .map((name) => caches.delete(name)));
     await self.clients.claim();
+  })());
+});
+
+self.addEventListener('sync', (event) => {
+  if (event.tag !== 'warti-jaya-pending-sales') return;
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    clients.forEach(client => client.postMessage({ type: 'SYNC_PENDING_SALES' }));
   })());
 });
 

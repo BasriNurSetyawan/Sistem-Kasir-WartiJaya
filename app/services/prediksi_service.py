@@ -1,4 +1,5 @@
 from datetime import timedelta
+import math
 from decimal import Decimal
 
 from flask import current_app
@@ -24,7 +25,7 @@ class ItemNotFound(Exception):
     pass
 
 
-def _item_forecast(item, daily_sales, history_start, today):
+def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percent=0):
     if not daily_sales:
         return {
             'barang_id': item.id,
@@ -53,6 +54,9 @@ def _item_forecast(item, daily_sales, history_start, today):
             'jumlah_data_uji_nol': 0,
             'jumlah_data_uji_ses': 0,
             'buffer_adaptif': 0,
+            'buffer_safety_stock': 0,
+            'persentase_safety_stock': safety_buffer_percent,
+            'prediksi_murni_ses': None,
             'status_buffer': 'tidak_ada_histori',
             'status_alpha': 'data_tidak_tersedia',
             'tanggal_awal_histori': None,
@@ -98,7 +102,8 @@ def _item_forecast(item, daily_sales, history_start, today):
     selected = ml if ml['tersedia'] else ses
     forecast_units = selected['prediksi_periode']
     buffer_units = selected['buffer_adaptif']
-    target_stock = forecast_units + buffer_units
+    safety_units = math.ceil(forecast_units * safety_buffer_percent / 100)
+    target_stock = forecast_units + buffer_units + safety_units
     restock_units = max(0, target_stock - item.stok)
 
     if item.stok < forecast_units:
@@ -232,6 +237,9 @@ def _item_forecast(item, daily_sales, history_start, today):
         'tanggal_akhir_uji': today.isoformat() if selected['jumlah_data_uji'] else None,
         'rekomendasi_restock': restock_units,
         'buffer_adaptif': buffer_units,
+        'buffer_safety_stock': safety_units,
+        'persentase_safety_stock': safety_buffer_percent,
+        'prediksi_murni_ses': ses['prediksi_periode'],
         'status_buffer': selected['status_buffer'],
         'stok_target_7_hari': target_stock,
         'cakupan_stok_hari': f'{stock_cover:.2f}' if stock_cover is not None else None,
@@ -249,7 +257,9 @@ def _item_forecast(item, daily_sales, history_start, today):
     }
 
 
-def restock_plan(today):
+def restock_plan(today, safety_buffer_percent=0):
+    if isinstance(safety_buffer_percent, bool) or not isinstance(safety_buffer_percent, int) or not 0 <= safety_buffer_percent <= 50:
+        raise ValueError('Buffer safety stock harus berupa bilangan bulat 0 sampai 50.')
     history_start = today - timedelta(days=HISTORY_WINDOW_DAYS - 1)
     try:
         items = barang_repository.list_all_items()
@@ -265,7 +275,7 @@ def restock_plan(today):
         daily_totals[row.tanggal] = daily_totals.get(row.tanggal, 0) + int(row.total_harian)
 
     recommendations = [
-        _item_forecast(item, daily_by_item.get(item.id, {}), history_start, today)
+        _item_forecast(item, daily_by_item.get(item.id, {}), history_start, today, safety_buffer_percent)
         for item in items
     ]
     def _sort_key(row):
@@ -312,6 +322,7 @@ def restock_plan(today):
         row.pop('_estimasi_modal_raw', None)
     return {
         'metode': 'Random Forest Regressor dibandingkan dengan SES melalui backtest berurutan waktu; SES digunakan bila ML tidak cukup data atau tidak lebih baik',
+        'persentase_safety_stock': safety_buffer_percent,
         'metode_detail': {
             'model_ml': 'Random Forest Regressor dengan fitur lag 1, 2, 3, 7, 14, 21, 28 hari dan rerata bergerak 7, 14, 28 hari',
             'minimum_histori_ml_hari': MIN_ML_HISTORY_DAYS,

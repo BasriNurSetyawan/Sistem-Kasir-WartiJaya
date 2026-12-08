@@ -9,6 +9,8 @@
   </div>
 </div>
 
+<section class="panel"><form method="get" class="filter-form"><label>Buffer Stok / Safety Stock (%)<input type="number" name="buffer" min="0" max="50" step="1" value="{{ safety_buffer }}"></label><button class="button primary" type="submit">Hitung rekomendasi</button></form><p class="muted">Ramalan murni SES ditampilkan terpisah dari target stok setelah buffer.</p></section>
+
 {% if plan %}
 <section class="stat-grid" style="grid-template-columns: repeat(6, minmax(0, 1fr));">
   <article class="stat-card">
@@ -124,7 +126,9 @@
           <th>Model Terpilih</th>
           <th>Akurasi (MAPE / MAE / RMSE)</th>
           <th>Ramalan 7H</th>
-          <th>Buffer</th>
+          <th>Prediksi SES murni</th>
+          <th>Buffer safety</th>
+          <th>Buffer adaptif</th>
           <th>Target Stok</th>
           <th>Saran Restok</th>
           <th>Estimasi Biaya</th>
@@ -174,6 +178,8 @@
             {% endif %}
           </td>
           <td>{% if row.prediksi_penjualan is not none %}<b>{{ row.prediksi_penjualan }}</b> unit{% else %}—{% endif %}</td>
+          <td>{% if row.prediksi_murni_ses is not none %}{{ row.prediksi_murni_ses }} unit{% else %}—{% endif %}</td>
+          <td>{{ row.buffer_safety_stock }} unit ({{ row.persentase_safety_stock }}%)</td>
           <td>{{ row.buffer_adaptif }} unit</td>
           <td>{% if row.stok_target_7_hari is not none %}<b>{{ row.stok_target_7_hari }}</b> unit{% else %}—{% endif %}</td>
           <td>
