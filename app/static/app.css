@@ -113,10 +113,9 @@
 
 @media (min-width: 360px) and (max-width: 430px) {
   .ai-fab-btn {
-    position: static !important;
     width: max-content;
     max-width: calc(100vw - 24px);
-    margin: 0 12px 16px auto;
+    margin: 0;
     padding: 10px 14px;
     box-shadow: 0 5px 16px rgba(19, 134, 108, .24);
   }
@@ -193,3 +192,36 @@
 .ai-chat-actions-menu button.danger { color: #b45353; }
 .ai-chat-actions-menu button.danger:hover { background: #fff1ef; color: #a33f3f; }
 @media (max-width: 480px) { .ai-chat-actions-btn { width: 42px; height: 42px; } .ai-chat-actions-menu { bottom: 52px; min-width: 205px; } }
+
+/* Keep the Copilot outside scrolling/layout containers and anchored to the viewport. */
+.ai-fab-btn {
+  position: fixed !important;
+  right: 20px;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  z-index: 9999;
+  margin: 0;
+}
+.ai-drawer {
+  position: fixed !important;
+  right: 20px;
+  bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+  z-index: 9999;
+}
+.content {
+  padding-bottom: 92px;
+}
+@media (max-width: 640px) {
+  .ai-drawer {
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+    max-height: 75vh;
+  }
+  .ai-fab-btn {
+    right: 12px;
+  }
+  .content {
+    padding-bottom: 92px;
+  }
+}

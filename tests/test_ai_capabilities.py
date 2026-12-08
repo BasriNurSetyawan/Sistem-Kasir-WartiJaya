@@ -286,6 +286,29 @@ class LocalNLUServiceAndAiTestCase(unittest.TestCase):
         ):
             self.assertIn(marker, template)
 
+    def test_ai_copilot_is_viewport_fixed_and_outside_app_shell(self):
+        root = Path(__file__).resolve().parents[1]
+        template = (root / 'app' / 'templates' / 'base.html').read_text(encoding='utf-8')
+        css = (root / 'app' / 'static' / 'app.css').read_text(encoding='utf-8')
+        widget_start = template.index('<!-- Floating AI Copilot Trigger -->')
+        shell_end = template.index('</div>\n\n<!-- Floating AI Copilot Trigger -->')
+        self.assertGreater(widget_start, shell_end)
+        self.assertIn('id="aiCopilotFab"', template)
+        self.assertIn('id="aiCopilotModal"', template)
+        for declaration in (
+            '.ai-fab-btn',
+            'position: fixed !important;',
+            'right: 20px;',
+            'bottom: calc(20px + env(safe-area-inset-bottom, 0px));',
+            'z-index: 9999;',
+            '.ai-drawer',
+            'bottom: calc(80px + env(safe-area-inset-bottom, 0px));',
+            'padding-bottom: 92px;',
+            '@media (max-width: 640px)',
+            'max-height: 75vh;',
+        ):
+            self.assertIn(declaration, css)
+
     def test_ai_chat_endpoint_sanitizes_provider_output(self):
         with patch(
             'app.routes.ai.ai_assistant_service.handle_chat_message',

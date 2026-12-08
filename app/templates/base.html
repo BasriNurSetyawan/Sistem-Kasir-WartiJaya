@@ -17,10 +17,11 @@
   <style>
     /* AI Copilot Widget Styles */
     .ai-fab-btn {
-      position: fixed;
-      bottom: 24px;
-      right: 28px;
-      z-index: 999;
+      position: fixed !important;
+      right: 20px;
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      z-index: 9999;
+      margin: 0;
       background: linear-gradient(135deg, #13866c, #0e5b49);
       color: #fff;
       border: 0;
@@ -40,9 +41,9 @@
       box-shadow: 0 12px 30px rgba(19, 134, 108, 0.45);
     }
     .ai-drawer {
-      position: fixed;
-      bottom: 84px;
-      right: 28px;
+      position: fixed !important;
+      right: 20px;
+      bottom: calc(80px + env(safe-area-inset-bottom, 0px));
       width: 400px;
       max-width: calc(100vw - 40px);
       height: 580px;
