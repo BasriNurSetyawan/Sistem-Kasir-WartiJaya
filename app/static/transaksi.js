@@ -258,6 +258,8 @@
   });
   const waInput = document.getElementById('buyer-wa');
   const paidInput = document.getElementById('buyer-paid');
+  const paymentStatusInput = document.getElementById('payment-status');
+  const customerInput = document.getElementById('customer-name');
   const queueStatus = document.getElementById('offline-queue-status');
   const syncButton = document.getElementById('sync-pending-sales');
   const receiptButton = document.getElementById('whatsapp-send');
@@ -309,12 +311,20 @@
     event.preventDefault();
     const submitButton = form.querySelector('.transaction-submit');
     if (!cart.size) { showAppNotification('error', 'Tambahkan minimal satu barang sebelum menyimpan transaksi.'); return; }
+    if (paymentStatusInput.value === 'kasbon' && !customerInput.value.trim()) {
+      customerInput.setCustomValidity('Nama pelanggan wajib diisi untuk kasbon.');
+      customerInput.reportValidity();
+      showAppNotification('error', 'Nama pelanggan wajib diisi untuk transaksi kasbon.');
+      return;
+    }
+    customerInput.setCustomValidity('');
     submitButton.disabled = true;
     submitButton.textContent = 'Menyimpan transaksi...';
     showAppNotification('info', 'Menyimpan transaksi...');
     const pending = { client_key: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       items: [...cart.values()].map(line => ({ barang_id: line.barang_id, jumlah_terjual: line.jumlah_terjual })),
-      tanggal: form.querySelector('[name="tanggal"]').value, nomor_wa: waInput.value.trim(), bayar: paidInput.value || '' };
+      tanggal: form.querySelector('[name="tanggal"]').value, nomor_wa: waInput.value.trim(), bayar: paidInput.value || '',
+      status_bayar: paymentStatusInput.value, nama_pelanggan: customerInput.value.trim() };
     try {
       const receipt = await saveTransaction(pending);
       showReceipt(receipt, pending);

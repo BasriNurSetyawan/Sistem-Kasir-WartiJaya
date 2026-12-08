@@ -32,7 +32,7 @@ def _commit_adjustment(adjustment):
         raise
 
 
-def receive_stock(item_id, quantity, reference_id, note=None, user_id=None):
+def receive_stock(item_id, quantity, reference_id, note=None, user_id=None, satuan='pcs'):
     if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
         raise InvalidStockAdjustment('Jumlah penerimaan harus bilangan bulat positif.')
     existing = db.session.scalar(select(StockAdjustment.id).where(
@@ -45,6 +45,10 @@ def receive_stock(item_id, quantity, reference_id, note=None, user_id=None):
     if item is None:
         raise StockItemNotFound
     before = item.stok
+    if satuan not in ('pcs', 'eceran', 'dus', 'kemasan'):
+        raise InvalidStockAdjustment('Satuan penerimaan harus pcs/eceran atau dus/kemasan.')
+    multiplier = item.isi_per_dus if satuan in ('dus', 'kemasan') else 1
+    quantity = quantity * multiplier
     try:
         result = db.session.execute(update(Barang).where(
             Barang.id == item_id, Barang.stok == before,
@@ -54,7 +58,7 @@ def receive_stock(item_id, quantity, reference_id, note=None, user_id=None):
         adjustment = StockAdjustment(
             barang_id=item_id, referensi_tipe='penerimaan', referensi_id=reference_id,
             delta_qty=quantity, stok_sebelum=before, stok_sesudah=before + quantity,
-            catatan=note, user_id=user_id,
+            catatan=note or f'Penerimaan {satuan}', user_id=user_id,
         )
         db.session.add(adjustment)
         db.session.flush()

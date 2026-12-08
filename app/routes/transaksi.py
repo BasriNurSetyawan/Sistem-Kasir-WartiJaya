@@ -1,15 +1,16 @@
 import json
 
-from flask import current_app, jsonify, request
+from flask import current_app, g, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.business_time import business_today
 from app.repositories.transaksi_repository import InsufficientStock, ItemNotFound
 from app.routes import api_bp
-from app.schemas import sale_args, sale_batch_args
+from app.schemas import payment_args, sale_args, sale_batch_args
 from app.services.transaksi_service import (
     IdempotencyConflict, execute_idempotent_transaction, record_sale, record_sale_batch,
 )
+from app.services import transaksi_service
 
 
 def _transaction_body():
@@ -44,6 +45,7 @@ def catat_transaksi():
     try:
         data = _transaction_body()
         item_id, quantity, sold_on = sale_args(data, business_today())
+        status_bayar, nama_pelanggan = payment_args(data)
         key = _idempotency_key(data)
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
@@ -54,16 +56,19 @@ def catat_transaksi():
                 remaining, transaction_id = record_sale(
                     item_id, quantity, sold_on, commit=False,
                     client_key=key if len(key) <= 64 else None,
-                    return_header=True,
+                    return_header=True, user_id=getattr(g, 'api_user_id', None),
+                    status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
                 )
                 return {'pesan': 'Transaksi berhasil', 'sisa_stok': remaining}, transaction_id
             payload, status = execute_idempotent_transaction(
                 key, 'POST /api/transaksi',
-                {'barang_id': item_id, 'jumlah_terjual': quantity, 'tanggal': sold_on.isoformat()},
+                {'barang_id': item_id, 'jumlah_terjual': quantity, 'tanggal': sold_on.isoformat(),
+                 'status_bayar': status_bayar, 'nama_pelanggan': nama_pelanggan},
                 operation,
             )
             return jsonify(payload), status
-        remaining = record_sale(item_id, quantity, sold_on)
+        remaining = record_sale(item_id, quantity, sold_on, user_id=getattr(g, 'api_user_id', None),
+                                status_bayar=status_bayar, nama_pelanggan=nama_pelanggan)
     except IdempotencyConflict as exc:
         return jsonify({'error': str(exc)}), 409
     except ItemNotFound:
@@ -81,6 +86,7 @@ def catat_transaksi_keranjang():
     try:
         data = _transaction_body()
         lines, sold_on = sale_batch_args(data, business_today())
+        status_bayar, nama_pelanggan = payment_args(data)
         key = _idempotency_key(data)
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
@@ -89,7 +95,8 @@ def catat_transaksi_keranjang():
             def operation():
                 remaining, transaction_id = record_sale_batch(
                     lines, sold_on, client_key=key if len(key) <= 64 else None,
-                    commit=False, return_header=True,
+                    commit=False, return_header=True, user_id=getattr(g, 'api_user_id', None),
+                    status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
                 )
                 return {
                     'pesan': 'Transaksi berhasil', 'sisa_stok': remaining,
@@ -97,10 +104,12 @@ def catat_transaksi_keranjang():
                 }, transaction_id
             payload, status = execute_idempotent_transaction(
                 key, 'POST /api/transaksi/cart',
-                {'items': lines, 'tanggal': sold_on.isoformat()}, operation,
+                {'items': lines, 'tanggal': sold_on.isoformat(), 'status_bayar': status_bayar,
+                 'nama_pelanggan': nama_pelanggan}, operation,
             )
             return jsonify(payload), status
-        remaining = record_sale_batch(lines, sold_on)
+        remaining = record_sale_batch(lines, sold_on, user_id=getattr(g, 'api_user_id', None),
+                                      status_bayar=status_bayar, nama_pelanggan=nama_pelanggan)
     except IdempotencyConflict as exc:
         return jsonify({'error': str(exc)}), 409
     except ItemNotFound:
@@ -119,3 +128,14 @@ def catat_transaksi_keranjang():
         'sisa_stok': remaining,
         'jumlah_baris': len(lines),
     }), 201
+
+
+@api_bp.post('/transaksi/<int:header_id>/lunas')
+def lunasi_kasbon(header_id):
+    try:
+        header = transaksi_service.mark_receipt_paid(header_id, user_id=getattr(g, 'api_user_id', None))
+    except SQLAlchemyError:
+        return jsonify({'error': 'Pelunasan kasbon gagal disimpan.'}), 500
+    if header is None:
+        return jsonify({'error': 'Transaksi tidak ditemukan.'}), 404
+    return jsonify({'id': header.id, 'status_bayar': header.status_bayar}), 200

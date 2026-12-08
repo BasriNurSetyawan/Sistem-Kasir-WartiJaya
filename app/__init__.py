@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, send_from_directory, request, current_app, has_app_context
+from flask import Flask, jsonify, send_from_directory, request, current_app, has_app_context, g
 from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash
@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import re
 import threading
 import time
+import uuid
 from config import Config
 
 # Inisialisasi ekstensi
@@ -85,6 +86,16 @@ def create_app(test_config=None):
     rate_lock = threading.Lock()
 
     @app.before_request
+    def assign_request_id():
+        incoming = request.headers.get('X-Request-ID', '').strip()
+        g.request_id = incoming[:64] if incoming else uuid.uuid4().hex
+
+    @app.after_request
+    def expose_request_id(response):
+        response.headers['X-Request-ID'] = getattr(g, 'request_id', uuid.uuid4().hex)
+        return response
+
+    @app.before_request
     def apply_light_rate_limit():
         endpoint = request.endpoint or request.path
         is_auth = endpoint == 'ui.login'
@@ -111,6 +122,19 @@ def create_app(test_config=None):
             db.session.rollback()
             app.logger.exception('Health check database gagal')
             return jsonify({'status': 'error', 'database': 'unavailable'}), 503
+
+    @app.get('/health')
+    def health_alias():
+        return health_check()
+
+    @app.get('/ready')
+    def readiness_check():
+        try:
+            db.session.execute(text('SELECT 1'))
+            return jsonify({'status': 'ready', 'database': 'ok'}), 200
+        except SQLAlchemyError:
+            db.session.rollback()
+            return jsonify({'status': 'not_ready', 'database': 'unavailable'}), 503
 
     @app.get('/manifest.json')
     def pwa_manifest():

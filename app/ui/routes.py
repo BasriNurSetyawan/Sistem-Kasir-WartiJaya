@@ -1,5 +1,6 @@
 from decimal import Decimal, InvalidOperation
 import json
+import hashlib
 import hmac
 import secrets
 import io
@@ -17,11 +18,12 @@ from flask import (
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import db
+from app.audit import record_audit
 from app.business_time import business_today
 from app.repositories.transaksi_repository import InsufficientStock, ItemNotFound
-from app.schemas import integer, new_item, pagination_args, parse_date, report_args
+from app.schemas import integer, new_item, pagination_args, parse_date, payment_args, report_args
 from app.services import barang_service, belanja_service, rekap_service, transaksi_service
-from app.services import pengguna_service
+from app.services import pengguna_service, biaya_service
 from app.repositories.pengguna_repository import LastActiveAdminError, get_by_id
 from app.services.prediksi_service import restock_plan
 from app.services import ai_assistant_service, ai_provider_service
@@ -93,14 +95,22 @@ def login():
             session.clear()
             session['user_id'] = user.id
             session.permanent = True
+            record_audit('login_berhasil', 'pengguna', user.id, user_id=user.id)
+            db.session.commit()
             flash(f'Selamat datang, {user.username}.', 'success')
             return redirect(url_for('ui.dashboard'))
+        record_audit('login_gagal', 'pengguna', detail={'username': username})
+        db.session.commit()
         flash('Nama pengguna atau kata sandi tidak cocok.', 'error')
     return render_template('login.html')
 
 
 @ui_bp.post('/logout')
 def logout():
+    user_id = session.get('user_id')
+    if user_id:
+        record_audit('logout', 'pengguna', user_id, user_id=user_id)
+        db.session.commit()
     session.clear()
     return redirect(url_for('ui.login'))
 
@@ -139,6 +149,8 @@ def barang():
                 'harga': Decimal(request.form.get('harga', '')),
                 'harga_beli': Decimal(request.form.get('harga_beli') or '0'),
                 'kode_barcode': request.form.get('kode_barcode', ''),
+                'tanggal_kedaluwarsa': request.form.get('tanggal_kedaluwarsa', ''),
+                'isi_per_dus': int(request.form.get('isi_per_dus', '1') or '1'),
             })
             barang_service.create_item(values)
             flash('Barang berhasil ditambahkan.', 'success')
@@ -169,6 +181,8 @@ def _item_form_values():
         'harga': Decimal(request.form.get('harga', '')),
         'harga_beli': Decimal(request.form.get('harga_beli') or '0'),
         'kode_barcode': request.form.get('kode_barcode', ''),
+        'tanggal_kedaluwarsa': request.form.get('tanggal_kedaluwarsa', ''),
+        'isi_per_dus': int(request.form.get('isi_per_dus', '1') or '1'),
     })
 
 
@@ -240,7 +254,14 @@ def pengguna():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat akun')
         users = []
-    return render_template('pengguna.html', users=users)
+    storage = {'available': False, 'size_bytes': 0, 'size_label': 'N/A', 'limit_label': '512 MB'}
+    if db.engine.dialect.name == 'sqlite':
+        db_path = db.engine.url.database
+        if db_path and os.path.exists(db_path):
+            size = os.path.getsize(db_path)
+            storage.update(available=True, size_bytes=size,
+                           size_label=f'{size / (1024 * 1024):.2f} MB')
+    return render_template('pengguna.html', users=users, storage=storage)
 
 
 @ui_bp.get('/admin/backup')
@@ -281,6 +302,22 @@ def admin_backup():
         # A hard link is atomic and fails instead of replacing an existing name.
         os.link(temporary_path, destination)
         os.unlink(temporary_path)
+        digest = hashlib.sha256()
+        with open(destination, 'rb') as backup_file:
+            for chunk in iter(lambda: backup_file.read(1024 * 1024), b''):
+                digest.update(chunk)
+        metadata = {
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'db_backend': db.engine.dialect.name,
+            'sha256_checksum': digest.hexdigest(),
+            'row_counts': {table: sqlite3.connect(destination).execute(
+                f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] for table in required_tables},
+        }
+        with open(destination + '.json', 'w', encoding='utf-8') as metadata_file:
+            json.dump(metadata, metadata_file, ensure_ascii=False, indent=2)
+        record_audit('backup_dibuat', 'database', filename, user_id=g.current_user.id,
+                     detail={'sha256_checksum': metadata['sha256_checksum']})
+        db.session.commit()
     except Exception:
         if os.path.exists(temporary_path):
             os.unlink(temporary_path)
@@ -389,7 +426,11 @@ def transaksi():
                 ) if request.form.get('tanggal') else business_today()
                 if sold_on > business_today():
                     raise ValueError('tanggal tidak boleh berada di masa depan.')
-                remaining = transaksi_service.record_sale_batch(lines, sold_on)
+                status_bayar, nama_pelanggan = payment_args(request.form)
+                remaining = transaksi_service.record_sale_batch(
+                    lines, sold_on, user_id=g.current_user.id,
+                    status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
+                )
                 flash(
                     f"Transaksi berhasil untuk {len(remaining)} jenis barang.",
                     'success',
@@ -405,7 +446,11 @@ def transaksi():
             sold_on = parse_date(request.form['tanggal'], 'tanggal') if request.form.get('tanggal') else business_today()
             if sold_on > business_today():
                 raise ValueError('tanggal tidak boleh berada di masa depan.')
-            remaining = transaksi_service.record_sale(item_id, quantity, sold_on)
+            status_bayar, nama_pelanggan = payment_args(request.form)
+            remaining = transaksi_service.record_sale(
+                item_id, quantity, sold_on, user_id=g.current_user.id,
+                status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
+            )
             flash(f'Transaksi berhasil. Stok tersisa {remaining}.', 'success')
             return redirect(url_for('ui.transaksi'))
         except (ValueError, TypeError) as exc:
@@ -444,6 +489,7 @@ def simpan_transaksi_json():
         sold_on = parse_date(data['tanggal'], 'tanggal') if data.get('tanggal') else business_today()
         if sold_on > business_today():
             raise ValueError('Tanggal tidak boleh berada di masa depan.')
+        status_bayar, nama_pelanggan = payment_args(data)
         client_key = data.get('client_key')
         if not isinstance(client_key, str) or not 1 <= len(client_key) <= 64:
             raise ValueError('Kunci transaksi client_key tidak valid.')
@@ -451,6 +497,8 @@ def simpan_transaksi_json():
         def operation():
             _, transaction_id = transaksi_service.record_sale_batch(
                 parsed, sold_on, client_key=client_key, commit=False, return_header=True,
+                user_id=g.current_user.id, status_bayar=status_bayar,
+                nama_pelanggan=nama_pelanggan,
             )
             header = db.session.get(TransaksiHeader, transaction_id)
             receipt = {
@@ -458,11 +506,14 @@ def simpan_transaksi_json():
                 'items': [{'nama_barang': d.barang.nama_barang, 'jumlah_terjual': d.jumlah_terjual,
                            'subtotal': str(d.harga_satuan * d.jumlah_terjual)} for d in header.detail],
                 'total': str(sum(d.harga_satuan * d.jumlah_terjual for d in header.detail)),
+                'status_bayar': header.status_bayar,
+                'nama_pelanggan': header.nama_pelanggan,
             }
             return receipt, transaction_id
         receipt, status = transaksi_service.execute_idempotent_transaction(
             client_key, 'POST /transaksi/simpan',
-            {'items': parsed, 'tanggal': sold_on.isoformat()}, operation,
+            {'items': parsed, 'tanggal': sold_on.isoformat(), 'status_bayar': status_bayar,
+             'nama_pelanggan': nama_pelanggan}, operation,
         )
         return jsonify(receipt), status
     except transaksi_service.IdempotencyConflict as exc:
@@ -516,8 +567,37 @@ def rekap():
     return render_template('rekap.html', report=report, receipts=receipts)
 
 
-@ui_bp.route('/belanja', methods=['GET'])
+@ui_bp.post('/rekap/transaksi/<int:header_id>/lunas')
+def lunasi_kasbon(header_id):
+    try:
+        header = transaksi_service.mark_receipt_paid(header_id, user_id=g.current_user.id)
+    except SQLAlchemyError:
+        db.session.rollback()
+        flash('Pelunasan kasbon gagal disimpan.', 'error')
+        return redirect(url_for('ui.rekap'))
+    if header is None:
+        flash('Transaksi tidak ditemukan.', 'error')
+    else:
+        flash('Kasbon berhasil ditandai lunas.', 'success')
+    return redirect(url_for('ui.rekap'))
+
+
+@ui_bp.route('/belanja', methods=['GET', 'POST'])
 def belanja():
+    if request.method == 'POST':
+        try:
+            biaya_service.create_cost(
+                parse_date(request.form.get('tanggal', business_today().isoformat()), 'tanggal'),
+                request.form.get('kategori'), request.form.get('keterangan'),
+                request.form.get('nominal'), user_id=g.current_user.id,
+            )
+            flash('Biaya operasional berhasil dicatat.', 'success')
+            return redirect(url_for('ui.belanja'))
+        except (ValueError, TypeError) as exc:
+            flash(str(exc), 'error')
+        except SQLAlchemyError:
+            db.session.rollback()
+            flash('Biaya operasional gagal disimpan.', 'error')
     try:
         page, per_page = pagination_args(request.args)
         summaries = belanja_service.list_summaries(page, per_page)
@@ -529,7 +609,8 @@ def belanja():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat belanja melalui UI')
         summaries, details = None, None
-    return render_template('belanja.html', summaries=summaries, details=details)
+    return render_template('belanja.html', summaries=summaries, details=details,
+                           operating_costs=biaya_service.list_costs(limit=50))
 
 
 @ui_bp.route('/prediksi', methods=['GET'])
@@ -585,6 +666,8 @@ def ui_ai_chat():
         return jsonify({'error': str(exc), 'ai_provider': ai_provider_service.get_ai_provider()}), 503
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
+    except PermissionError as exc:
+        return jsonify({'error': str(exc)}), 403
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memproses pesan AI chat UI')
         return jsonify({'error': 'Percakapan AI gagal diproses.'}), 500
@@ -608,14 +691,15 @@ def ui_ai_chat_history():
 
 @ui_bp.post('/ai/chat/new')
 def ui_ai_chat_new():
-    session['ai_chat_session_id'] = ai_assistant_service.new_chat_session_id()
+    row = ai_assistant_service.create_chat_session(g.current_user.id)
+    session['ai_chat_session_id'] = row.session_id
     return jsonify({'success': True, 'session_id': session['ai_chat_session_id']}), 201
 
 
 @ui_bp.delete('/ai/chat/history')
 def ui_ai_chat_reset():
     try:
-        deleted = ai_assistant_service.reset_chat_history(user_id=session.get('user_id'))
+        deleted = ai_assistant_service.reset_chat_history(user_id=g.current_user.id)
         return jsonify({'success': True, 'deleted': deleted}), 200
     except SQLAlchemyError:
         db.session.rollback()

@@ -59,6 +59,18 @@
             <span class="checkout-label">Nominal(Opsional)</span>
             <input id="buyer-paid" type="number" min="0" step="1" inputmode="numeric" placeholder="Contoh: 50000">
           </label>
+          <label class="checkout-field" for="payment-status">
+            <span class="checkout-label">Status pembayaran</span>
+            <select id="payment-status" name="status_bayar">
+              <option value="lunas">Lunas (Tunai)</option>
+              <option value="transfer_qris">Transfer / QRIS</option>
+              <option value="kasbon">Kasbon (Belum Lunas)</option>
+            </select>
+          </label>
+          <label class="checkout-field" for="customer-name">
+            <span class="checkout-label">Nama Pelanggan <small class="checkout-badge">Wajib untuk kasbon</small></span>
+            <input id="customer-name" name="nama_pelanggan" maxlength="100" placeholder="Nama pelanggan kasbon">
+          </label>
         </div>
         <p id="offline-queue-status" aria-live="polite"></p>
         <div class="checkout-actions">

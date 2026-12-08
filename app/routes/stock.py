@@ -1,4 +1,4 @@
-from flask import current_app, jsonify
+from flask import current_app, g, jsonify
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.routes import api_bp
@@ -21,10 +21,14 @@ def catat_penerimaan_stok():
         note = data.get('catatan')
         if note is not None and (not isinstance(note, str) or len(note) > 500):
             raise ValueError('catatan maksimal 500 karakter.')
+        satuan = data.get('satuan', 'pcs')
+        if satuan not in ('pcs', 'eceran', 'dus', 'kemasan'):
+            raise ValueError('satuan harus pcs/eceran atau dus/kemasan.')
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
     try:
-        row = stock_service.receive_stock(item_id, quantity, str(reference_id), note)
+        row = stock_service.receive_stock(item_id, quantity, str(reference_id), note,
+                                          user_id=getattr(g, 'api_user_id', None), satuan=satuan)
         return jsonify({'id': row.id, 'barang_id': row.barang_id, 'stok_sebelum': row.stok_sebelum,
                         'stok_sesudah': row.stok_sesudah, 'delta_qty': row.delta_qty}), 201
     except DuplicateStockReference:
@@ -43,7 +47,7 @@ def catat_penerimaan_stok():
 @api_bp.post('/stok/penerimaan/<int:adjustment_id>/batalkan')
 def batalkan_penerimaan_stok(adjustment_id):
     try:
-        row = stock_service.cancel_receipt(adjustment_id)
+        row = stock_service.cancel_receipt(adjustment_id, user_id=getattr(g, 'api_user_id', None))
         return jsonify({'id': row.id, 'barang_id': row.barang_id, 'stok_sebelum': row.stok_sebelum,
                         'stok_sesudah': row.stok_sesudah, 'delta_qty': row.delta_qty}), 200
     except DuplicateStockReference:

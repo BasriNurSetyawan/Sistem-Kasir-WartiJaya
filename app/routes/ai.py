@@ -1,6 +1,6 @@
 """REST API routes for AI insights, Copilot chat, and market basket analysis."""
 
-from flask import current_app, jsonify, request, session
+from flask import current_app, g, jsonify, request, session
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import db
@@ -22,6 +22,8 @@ def ai_insight_restok():
         return jsonify({'error': str(exc), 'ai_provider': ai_provider_service.get_ai_provider()}), 503
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
+    except PermissionError as exc:
+        return jsonify({'error': str(exc)}), 403
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat AI insight restok')
         return jsonify({'error': 'Insight AI gagal dimuat.'}), 500
@@ -46,13 +48,15 @@ def ai_chat():
 
     try:
         response = ai_assistant_service.handle_chat_message(
-            user_id=None, message_text=message, session_id=session_id,
+            user_id=g.api_user_id, message_text=message, session_id=session_id,
         )
         if response.get('reply'):
             response['reply'] = clean_response(response['reply'])
         return jsonify(response), 200
     except AIProviderError as exc:
         return jsonify({'error': str(exc), 'ai_provider': ai_provider_service.get_ai_provider()}), 503
+    except (ValueError, PermissionError) as exc:
+        return jsonify({'error': str(exc)}), 403 if isinstance(exc, PermissionError) else 400
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memproses pesan AI chat')
         return jsonify({'error': 'Percakapan AI gagal diproses.'}), 500
@@ -65,7 +69,7 @@ def ai_chat_history():
         if session_id is None:
             session_id = ai_assistant_service.new_chat_session_id()
             session['ai_chat_session_id'] = session_id
-        history = ai_assistant_service.get_chat_history(session_id=session_id)
+        history = ai_assistant_service.get_chat_history(user_id=g.api_user_id, session_id=session_id)
         for message in history:
             if message.get('role') == 'assistant':
                 message['pesan'] = clean_response(message.get('pesan'))
@@ -73,11 +77,14 @@ def ai_chat_history():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat riwayat AI chat')
         return jsonify({'error': 'Riwayat chat gagal dimuat.'}), 500
+    except (ValueError, PermissionError) as exc:
+        return jsonify({'error': str(exc)}), 403 if isinstance(exc, PermissionError) else 400
 
 
 @api_bp.post('/ai/chat/new')
 def ai_chat_new():
-    session_id = ai_assistant_service.new_chat_session_id()
+    row = ai_assistant_service.create_chat_session(g.api_user_id)
+    session_id = row.session_id
     session['ai_chat_session_id'] = session_id
     return jsonify({'success': True, 'session_id': session_id}), 201
 
@@ -88,12 +95,15 @@ def ai_chat_reset():
         body = request.get_json(silent=True) or {}
         session_id = body.get('session_id') or request.args.get('session_id')
         deleted = ai_assistant_service.reset_chat_history(
+            user_id=g.api_user_id,
             session_id=session_id,
             all_history=body.get('all_history', True),
         )
         return jsonify({'success': True, 'deleted': deleted}), 200
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
+    except PermissionError as exc:
+        return jsonify({'error': str(exc)}), 403
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.exception('Gagal menghapus riwayat AI chat')

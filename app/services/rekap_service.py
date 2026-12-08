@@ -35,11 +35,14 @@ def daily_report(start, until):
             'total_penghasilan': f'{income:.2f}',
         })
 
+    payment = transaksi_repository.payment_totals(start, until)
     return {
         'dari': start.isoformat(),
         'sampai': until.isoformat(),
         'total_transaksi': transaction_count,
         'jumlah_terjual': quantity_total,
         'total_penghasilan': f'{income_total:.2f}',
+        'uang_masuk': f"{payment['uang_masuk']:.2f}",
+        'piutang_kasbon': f"{payment['piutang_kasbon']:.2f}",
         'harian': daily,
     }

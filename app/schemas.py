@@ -7,6 +7,7 @@ from flask import request
 # values within the common SQLite/MySQL storage range for identical behavior.
 MAX_INTEGER = 2_147_483_647
 MAX_PRICE = Decimal('999999999999.99')
+PAYMENT_STATUSES = {'lunas', 'transfer_qris', 'kasbon'}
 
 
 def json_object():
@@ -63,7 +64,26 @@ def new_item(data):
         'harga': price(data.get('harga')),
         'harga_beli': price(data.get('harga_beli', 0) or 0),
         'kode_barcode': barcode.strip() or None,
+        'tanggal_kedaluwarsa': parse_date(data['tanggal_kedaluwarsa'], 'tanggal_kedaluwarsa') if data.get('tanggal_kedaluwarsa') else None,
+        'isi_per_dus': integer(data.get('isi_per_dus', 1), 'isi_per_dus', minimum=1),
     }
+
+
+def payment_args(data):
+    status = data.get('status_bayar', 'lunas')
+    if status == 'transfer':
+        status = 'transfer_qris'
+    if status not in PAYMENT_STATUSES:
+        raise ValueError('status_bayar harus lunas, transfer_qris, atau kasbon.')
+    customer = data.get('nama_pelanggan')
+    if customer is not None and not isinstance(customer, str):
+        raise ValueError('nama_pelanggan harus berupa teks.')
+    customer = customer.strip() if isinstance(customer, str) else None
+    if status == 'kasbon' and not customer:
+        raise ValueError('Nama pelanggan wajib diisi untuk transaksi kasbon.')
+    if customer and len(customer) > 100:
+        raise ValueError('nama_pelanggan maksimal 100 karakter.')
+    return status, customer or None
 
 
 def pagination_args(args):

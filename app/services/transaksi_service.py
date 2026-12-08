@@ -94,3 +94,11 @@ def latest_receipts(limit=50):
     except SQLAlchemyError:
         db.session.rollback()
         raise
+
+
+def mark_receipt_paid(header_id, user_id=None):
+    try:
+        return transaksi_repository.mark_receipt_paid(header_id, user_id=user_id)
+    except SQLAlchemyError:
+        db.session.rollback()
+        raise

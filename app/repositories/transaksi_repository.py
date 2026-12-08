@@ -6,7 +6,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import joinedload
 
 from app import db
-from app.models import Barang, DetailTransaksi, Transaksi, TransaksiHeader
+from app.models import Barang, DetailTransaksi, StockAdjustment, Transaksi, TransaksiHeader
 from app.audit import record_audit
 
 
@@ -20,7 +20,8 @@ class InsufficientStock(Exception):
         self.item_id = item_id
 
 
-def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_header=False, user_id=None):
+def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_header=False,
+                      user_id=None, status_bayar='lunas', nama_pelanggan=None):
     """Reserve every line atomically, then persist one header and its details."""
     quantities = defaultdict(int)
     for line in lines:
@@ -63,7 +64,8 @@ def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_he
                 select(Barang.stok).where(Barang.id == item_id)
             )
 
-        header = TransaksiHeader(tanggal=sold_on, client_key=client_key)
+        header = TransaksiHeader(tanggal=sold_on, client_key=client_key,
+                                 status_bayar=status_bayar, nama_pelanggan=nama_pelanggan)
         db.session.add(header)
         db.session.flush()
         db.session.add_all([
@@ -72,10 +74,19 @@ def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_he
                 barang_id=item_id,
                 jumlah_terjual=quantity,
                 harga_satuan=items[item_id].harga,
+                harga_modal=items[item_id].harga_beli or 0,
             )
             for item_id, quantity in quantities.items()
         ])
         db.session.flush()
+        for item_id, quantity in quantities.items():
+            db.session.add(StockAdjustment(
+                barang_id=item_id, referensi_tipe='penjualan',
+                referensi_id=f'{header.id}:{item_id}', delta_qty=-quantity,
+                stok_sebelum=remaining_stock[item_id] + quantity,
+                stok_sesudah=remaining_stock[item_id], user_id=user_id,
+                catatan=f'Penjualan TRX-{header.id}',
+            ))
         record_audit('transaksi_dibuat', 'transaksi_header', header.id, user_id=user_id,
                      detail={'jumlah_baris': len(quantities), 'jumlah_unit': sum(quantities.values())})
         if commit:
@@ -87,15 +98,28 @@ def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_he
 
 
 def record_sale(item_id, quantity, sold_on, *, commit=True, client_key=None,
-                return_header=False, user_id=None):
+                return_header=False, user_id=None, status_bayar='lunas', nama_pelanggan=None):
     remaining = record_sale_batch(
         [{'barang_id': item_id, 'jumlah_terjual': quantity}], sold_on,
         client_key=client_key, commit=commit, return_header=return_header, user_id=user_id,
+        status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
     )
     if return_header:
         remaining, header_id = remaining
         return remaining[item_id], header_id
     return remaining[item_id]
+
+
+def mark_receipt_paid(header_id, user_id=None):
+    header = db.session.scalar(select(TransaksiHeader).where(TransaksiHeader.id == header_id).with_for_update())
+    if header is None:
+        return None
+    if header.status_bayar == 'kasbon':
+        header.status_bayar = 'lunas'
+        record_audit('kasbon_dilunasi', 'transaksi_header', header.id, user_id=user_id,
+                     detail={'nama_pelanggan': header.nama_pelanggan})
+        db.session.commit()
+    return header
 
 
 def _daily_legacy(start, until):
@@ -138,6 +162,29 @@ def daily_rows(start, until):
         SimpleNamespace(**totals[day])
         for day in sorted(totals)
     ]
+
+
+def payment_totals(start, until):
+    """Return paid-in and outstanding kasbon totals for a period."""
+    paid = Decimal('0')
+    receivable = Decimal('0')
+    headers = db.session.query(TransaksiHeader).options(
+        joinedload(TransaksiHeader.detail)
+    ).filter(TransaksiHeader.tanggal.between(start, until)).all()
+    for header in headers:
+        total = sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
+                     for detail in header.detail), Decimal('0'))
+        if header.status_bayar == 'kasbon':
+            receivable += total
+        else:
+            paid += total
+    for sale in db.session.query(Transaksi).filter(Transaksi.tanggal.between(start, until)).all():
+        total = Decimal(str(sale.harga_satuan)) * sale.jumlah_terjual
+        if sale.status_bayar == 'kasbon':
+            receivable += total
+        else:
+            paid += total
+    return {'uang_masuk': paid, 'piutang_kasbon': receivable}
 
 
 def daily_sales_for_period(start, until):
@@ -191,7 +238,8 @@ def latest_receipts(limit=50):
         lines = [{'nama_barang': line.barang.nama_barang, 'jumlah_terjual': line.jumlah_terjual,
                   'subtotal': str(line.harga_satuan * line.jumlah_terjual)} for line in header.detail]
         receipts.append({'id': header.id, 'kode': f'TRX-{header.id}', 'tanggal': header.dibuat_pada.isoformat(),
-                         'items': lines, 'total': str(sum(Decimal(line['subtotal']) for line in lines))})
+                         'items': lines, 'total': str(sum(Decimal(line['subtotal']) for line in lines)),
+                         'status_bayar': header.status_bayar, 'nama_pelanggan': header.nama_pelanggan})
     legacy = db.session.query(Transaksi).options(joinedload(Transaksi.barang)).order_by(
         Transaksi.tanggal.desc(), Transaksi.id.desc()).limit(limit).all()
     for sale in legacy:
@@ -199,7 +247,8 @@ def latest_receipts(limit=50):
         receipts.append({'id': sale.id, 'kode': f'LEG-{sale.id}', 'tanggal': sale.tanggal.isoformat(),
                          'items': [{'nama_barang': sale.barang.nama_barang if sale.barang else 'Barang',
                                     'jumlah_terjual': sale.jumlah_terjual, 'subtotal': str(subtotal)}],
-                         'total': str(subtotal)})
+                         'total': str(subtotal), 'status_bayar': sale.status_bayar,
+                         'nama_pelanggan': sale.nama_pelanggan})
     return sorted(receipts, key=lambda row: (row['tanggal'], row['id']), reverse=True)[:limit]
 
 

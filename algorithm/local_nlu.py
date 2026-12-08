@@ -86,6 +86,20 @@ INTENT_KNOWLEDGE_BASE = {
         "apakah ada data transaksi yang tidak wajar",
         "penjualan anjlok atau lonjakan drastis",
     ],
+    'kasbon': [
+        'daftar kasbon belum lunas', 'piutang pelanggan', 'siapa yang masih kasbon',
+        'utang pelanggan toko',
+    ],
+    'kedaluwarsa': [
+        'barang mendekati kedaluwarsa', 'produk expired', 'barang segera kadaluarsa',
+    ],
+    'margin_tertinggi': [
+        'barang dengan margin tertinggi', 'produk paling untung', 'margin keuntungan terbesar',
+    ],
+    'biaya_operasional': [
+        'ringkasan biaya operasional bulan ini', 'pengeluaran operasional bulan ini',
+        'total biaya listrik transportasi dan plastik',
+    ],
     'sapaan_bantuan': [
         "halo",
         "hai",
@@ -164,6 +178,9 @@ class LocalNLUEngine:
         if re.search(r'\b(laba|untung|keuntungan)\b', user_query.lower()):
             amount = store_context.get('estimasi_laba', '0.00')
             method = store_context.get('estimasi_laba_metode', 'harga jual dikurangi harga beli')
+            if 'biaya_operasional_bulan_ini' in store_context:
+                return (f'Estimasi laba bersih Rp {amount}, setelah margin penjualan dikurangi '
+                        f'biaya operasional bulan ini Rp {store_context.get("biaya_operasional_bulan_ini", "0.00")}.')
             return (f'Estimasi laba {method} dari penjualan tercatat adalah Rp {amount}. '
                     'Angka ini belum termasuk biaya operasional di luar barang.')
         catalog = store_context.get('all_items', []) or store_context.get('barang_kritis', [])
@@ -198,6 +215,14 @@ class LocalNLUEngine:
             return self._build_budget_response(store_context)
         elif intent == 'anomali_toko':
             return self._build_anomaly_response(store_context)
+        elif intent == 'kasbon':
+            return self._build_kasbon_response(store_context)
+        elif intent == 'kedaluwarsa':
+            return self._build_expiry_response(store_context)
+        elif intent == 'margin_tertinggi':
+            return self._build_margin_response(store_context)
+        elif intent == 'biaya_operasional':
+            return self._build_operating_cost_response(store_context)
         else:
             return self._build_help_response(store_context)
 
@@ -350,6 +375,29 @@ class LocalNLUEngine:
         if len(anomalies) > len(descriptions):
             answer += f' Masih ada {len(anomalies) - len(descriptions)} temuan lainnya.'
         return answer
+
+    def _build_kasbon_response(self, ctx):
+        amount = ctx.get('total_piutang_kasbon', '0.00')
+        return f'Total piutang kasbon yang belum lunas saat ini sekitar Rp {amount}. Periksa daftar transaksi untuk menagih pelanggan terkait.'
+
+    def _build_expiry_response(self, ctx):
+        items = ctx.get('barang_mendekati_kedaluwarsa', [])
+        if not items:
+            return 'Belum ada barang yang kedaluwarsa atau mendekati kedaluwarsa dalam 30 hari.'
+        return 'Barang yang perlu diperiksa tanggal kedaluwarsanya: ' + ', '.join(
+            f"{item['nama_barang']} ({item['tanggal']})" for item in items[:6]
+        ) + '.'
+
+    def _build_margin_response(self, ctx):
+        items = ctx.get('margin_tertinggi', [])
+        if not items:
+            return 'Belum ada data margin barang yang dapat dibandingkan.'
+        return 'Barang dengan margin tertinggi: ' + ', '.join(
+            f"{item['nama_barang']} Rp {item['margin']}" for item in items[:5]
+        ) + '.'
+
+    def _build_operating_cost_response(self, ctx):
+        return f"Total biaya operasional bulan ini sekitar Rp {ctx.get('biaya_operasional_bulan_ini', '0.00')}. Nilai ini sudah dipisahkan dari margin kotor barang."
 
     def _build_help_response(self, ctx):
         count = ctx.get('total_barang', 0)

@@ -5,8 +5,9 @@ from decimal import Decimal
 import logging
 
 from app import db
+from app.audit import record_audit
 from app.business_time import business_today
-from app.models import AIChatMessage, AIInsight, Barang
+from app.models import AIChatMessage, AIInsight, AiChatSession, Barang
 import secrets
 from app.repositories import barang_repository, belanja_repository, transaksi_repository
 from app.services import ai_provider_service, local_nlu_service, prediksi_service, rekap_service
@@ -21,6 +22,7 @@ def estimate_lifetime_profit(all_items=None):
     """Estimate historical gross profit from current purchase prices, or purchase ledgers."""
     from sqlalchemy import func
     from app.models import DetailBelanja, DetailTransaksi, RekapBelanja, Transaksi
+    from app.services.biaya_service import total_costs
 
     all_items = all_items if all_items is not None else barang_repository.list_all_items()
     cost_by_item = {item.id: Decimal(str(item.harga_beli or 0)) for item in all_items}
@@ -31,10 +33,10 @@ def estimate_lifetime_profit(all_items=None):
     if any(cost_by_item.values()):
         amount = sum((Decimal(str(price)) - cost_by_item.get(item_id, Decimal('0'))) * qty
                      for item_id, qty, price in sales_rows)
-        return amount, 'harga_beli per barang'
+        return amount - total_costs(), 'harga_beli per barang'
     revenue = sum((Decimal(str(price)) * qty for _, qty, price in sales_rows), Decimal('0'))
     expenses = db.session.query(func.coalesce(func.sum(RekapBelanja.total), 0)).scalar()
-    return revenue - Decimal(str(expenses or 0)), 'omzet dikurangi total nota belanja'
+    return revenue - Decimal(str(expenses or 0)) - total_costs(), 'omzet dikurangi nota belanja dan biaya operasional'
 
 
 def get_product_clustering_data():
@@ -65,6 +67,16 @@ def get_live_store_context():
     all_items = barang_repository.list_all_items()
     report_today = rekap_service.daily_report(today, today)
     profit, profit_method = estimate_lifetime_profit(all_items)
+    from app.models import BiayaOperasional, DetailTransaksi, TransaksiHeader
+    from app.services.biaya_service import total_costs
+    month_start = today.replace(day=1)
+    monthly_cost = total_costs(month_start, today)
+    receivable = db.session.query(DetailTransaksi.jumlah_terjual * DetailTransaksi.harga_satuan).join(
+        TransaksiHeader, DetailTransaksi.transaksi_id == TransaksiHeader.id
+    ).filter(TransaksiHeader.status_bayar == 'kasbon').scalar() or 0
+    expiry = [item for item in all_items if item.tanggal_kedaluwarsa and
+              (item.tanggal_kedaluwarsa - today).days <= 30]
+    highest_margin = sorted(all_items, key=lambda item: (item.harga or 0) - (item.harga_beli or 0), reverse=True)[:5]
 
     # Restock plan with empirical accuracy metrics
     plan = prediksi_service.restock_plan(today)
@@ -92,6 +104,10 @@ def get_live_store_context():
         'penjualan_hari_ini_omzet': report_today.get('total_penghasilan', '0.00'),
         'estimasi_laba': f'{profit:.2f}',
         'estimasi_laba_metode': profit_method,
+        'total_piutang_kasbon': f'{Decimal(str(receivable)):.2f}',
+        'biaya_operasional_bulan_ini': f'{monthly_cost:.2f}',
+        'barang_mendekati_kedaluwarsa': [{'nama_barang': item.nama_barang, 'tanggal': item.tanggal_kedaluwarsa.isoformat()} for item in expiry[:10]],
+        'margin_tertinggi': [{'nama_barang': item.nama_barang, 'margin': f'{(item.harga or 0) - (item.harga_beli or 0):.2f}'} for item in highest_margin],
         'total_barang_restok': plan.get('jumlah_barang_direstok', 0),
         'estimasi_biaya_restok': plan.get('total_anggaran_restok_formatted', '0.00'),
         'barang_kritis': plan.get('barang_kritis', [])[:10],
@@ -177,6 +193,30 @@ def new_chat_session_id():
     return secrets.token_urlsafe(32)[:64]
 
 
+def create_chat_session(user_id, title='Chat Baru'):
+    if not user_id:
+        raise ValueError('Identitas pengguna wajib tersedia untuk membuat sesi AI.')
+    session_id = new_chat_session_id()
+    row = AiChatSession(session_id=session_id, user_id=user_id, judul=title[:160])
+    db.session.add(row)
+    record_audit('ai_chat_session_dibuat', 'ai_chat_session', row.session_id, user_id=user_id)
+    db.session.commit()
+    return row
+
+
+def _ensure_chat_session(user_id, session_id):
+    if not user_id:
+        raise ValueError('Identitas pengguna wajib tersedia untuk percakapan AI.')
+    row = db.session.query(AiChatSession).filter_by(session_id=session_id).first()
+    if row is None:
+        row = AiChatSession(session_id=session_id, user_id=user_id)
+        db.session.add(row)
+        db.session.flush()
+    elif row.user_id != user_id:
+        raise PermissionError('Sesi AI bukan milik pengguna ini.')
+    return row
+
+
 def _validated_session_id(session_id):
     if session_id is None:
         return None
@@ -196,6 +236,9 @@ def handle_chat_message(user_id, message_text, session_id=None):
     if not clean_text:
         return {'error': 'Pesan tidak boleh kosong.'}
     session_id = _validated_session_id(session_id)
+    if session_id is None:
+        session_id = new_chat_session_id()
+    chat_session = _ensure_chat_session(user_id, session_id)
 
     # Save user message
     user_msg = AIChatMessage(
@@ -235,6 +278,7 @@ def handle_chat_message(user_id, message_text, session_id=None):
         sumber=ai_resp['sumber'],
     )
     db.session.add(assistant_msg)
+    chat_session.diperbarui_pada = datetime.now(timezone.utc)
     db.session.commit()
 
     return {
@@ -248,6 +292,12 @@ def handle_chat_message(user_id, message_text, session_id=None):
 def get_chat_history(limit=20, user_id=None, session_id=None):
     """Retrieve chat history for the Copilot interface."""
     session_id = _validated_session_id(session_id)
+    if not user_id:
+        raise ValueError('Identitas pengguna wajib tersedia untuk membaca riwayat AI.')
+    if session_id is not None:
+        chat_session = db.session.query(AiChatSession).filter_by(session_id=session_id).first()
+        if chat_session is not None and chat_session.user_id != user_id:
+            raise PermissionError('Sesi AI bukan milik pengguna ini.')
     query = db.session.query(AIChatMessage).filter(AIChatMessage.pengguna_id == user_id)
     if session_id is not None:
         records = query.filter(AIChatMessage.session_id == session_id).order_by(
@@ -276,11 +326,17 @@ def get_chat_history(limit=20, user_id=None, session_id=None):
 
 def reset_chat_history(user_id=None, session_id=None, all_history=True):
     """Delete the requested user's chat history atomically."""
+    if not user_id:
+        raise ValueError('Identitas pengguna wajib tersedia untuk menghapus riwayat AI.')
     session_id = _validated_session_id(session_id)
     query = db.session.query(AIChatMessage).filter(AIChatMessage.pengguna_id == user_id)
     if not all_history and session_id is not None:
         query = query.filter(AIChatMessage.session_id == session_id)
     deleted = query.delete(synchronize_session=False)
+    if session_id and not all_history:
+        db.session.query(AiChatSession).filter_by(session_id=session_id, user_id=user_id).delete()
+    record_audit('ai_chat_reset', 'ai_chat_session', session_id, user_id=user_id,
+                 detail={'deleted_messages': deleted, 'all_history': all_history})
     db.session.commit()
     return deleted
 
