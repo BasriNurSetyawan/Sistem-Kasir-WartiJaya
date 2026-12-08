@@ -247,9 +247,11 @@ class ApiTestCase(unittest.TestCase):
             db.session.commit()
         self.login_ui('admin-test', 'Admin-test-password-123!')
         sale_page = self.client.get('/transaksi').data
-        self.assertIn(b'Nomor WA Pembeli (Opsional', sale_page)
+        self.assertIn(b'Nomor WhatsApp Pembeli (Opsional)', sale_page)
         self.assertIn(b'Sinkronkan Sekarang', sale_page)
         self.assertIn(b'Kirim Struk via WhatsApp', sale_page)
+        self.assertLess(sale_page.index(b'id="buyer-wa"'), sale_page.index(b'Simpan Transaksi'))
+        self.assertIn(b'checkout-fields', self.client.get('/static/app.css').data)
         found = self.client.get('/transaksi/saran-barang?q=8991234567890')
         self.assertEqual(found.status_code, 200)
         self.assertEqual(found.json['items'][0]['id'], item_id)
@@ -315,6 +317,14 @@ class ApiTestCase(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(db.session.get(Barang, item_id).stok, 3)
             self.assertEqual(TransaksiHeader.query.count(), 1)
+
+    def test_transaction_without_inventory_has_no_checkout_controls(self):
+        self.login_ui('admin-test', 'Admin-test-password-123!')
+        page = self.client.get('/transaksi')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'Belum ada barang yang bisa dijual', page.data)
+        self.assertNotIn(b'id="buyer-wa"', page.data)
+        self.assertNotIn(b'id="buyer-paid"', page.data)
 
     def test_daily_revenue_uses_sale_time_price_snapshot(self):
         item_id = self.create_item(stock=5, price=12.50)

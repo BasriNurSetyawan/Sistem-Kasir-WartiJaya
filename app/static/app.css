@@ -124,3 +124,15 @@
  .whatsapp-button { background: #168a55; color: #fff; border: 0; }
  .scanner-box { width: 100%; max-width: 420px; margin: 10px 0; }
  #offline-queue-status { color: #9a5800; font-weight: 700; }
+.transaction-content{padding-bottom:110px}
+.checkout-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:6px;padding:14px;background:#f8faf9;border:1px solid #dbe7e2;border-radius:12px}
+.form-stack .checkout-field{display:flex;min-width:0;flex-direction:column;align-items:stretch;gap:8px;color:#405653;font-size:12px;font-weight:700}
+.checkout-label{display:flex;min-height:20px;align-items:center;flex-wrap:wrap;gap:7px;line-height:1.4}
+.checkout-badge{display:inline-flex;align-items:center;border-radius:20px;background:#e2f2ec;padding:3px 8px;color:#0f766e;font-size:10px;font-weight:700;white-space:nowrap}
+.form-stack .checkout-field input{width:100%;min-width:0;height:44px;padding:10px 12px;border:1px solid #cfded8;border-radius:8px;background:#fff;color:#243b38;font-size:14px}
+.form-stack .checkout-field input:focus{border-color:#0f766e;box-shadow:0 0 0 3px #0f766e20;outline:none}
+.checkout-actions{display:flex;flex-wrap:wrap;gap:10px;margin:2px 0 8px}
+.transaction-submit{width:100%;min-height:46px;margin-bottom:22px}
+.cross-sell-container{margin:10px 0;padding:10px 14px;border:1px dashed #13866c;border-radius:8px;background:#eef6f3}
+.cross-sell-container small{display:block;margin-bottom:4px;color:#13866c;font-weight:700}
+@media(max-width:768px){.checkout-fields{grid-template-columns:minmax(0,1fr)}.checkout-actions{flex-direction:column}.checkout-actions .button{width:100%;min-height:44px}.transaction-content{padding-bottom:125px}}
