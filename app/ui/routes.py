@@ -966,6 +966,15 @@ def prediksi():
         safety_buffer = 10
     try:
         plan = restock_plan(business_today(), safety_buffer)
+        if isinstance(plan, dict) and isinstance(plan.get('barang'), list):
+            for row in plan['barang']:
+                for key in (
+                    'stok_saat_ini', 'total_terjual_28_hari',
+                    'buffer_safety_stock', 'persentase_safety_stock',
+                    'buffer_adaptif', 'jumlah_data_uji',
+                ):
+                    if row.get(key) is None:
+                        row[key] = 0
         basket_data = ai_assistant_service.get_market_basket_data()
         anomalies = ai_assistant_service.get_store_anomalies()
         clustering_data = ai_assistant_service.get_product_clustering_data()

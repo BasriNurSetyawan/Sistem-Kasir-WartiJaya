@@ -413,6 +413,57 @@ class OperationalFeaturesTestCase(unittest.TestCase):
         pre_restore_path = Path(str(self.database_path) + '.pre_restore')
         self.assertTrue(pre_restore_path.exists())
 
+    def test_prediksi_handles_none_rekomendasi_restock_and_numeric_fields(self):
+        from unittest.mock import patch
+
+        self._seed_item(name='Barang Tanpa Histori', stok=5, harga=Decimal('10000.00'))
+        self._login('admin-ops', 'Admin-ops-password-123!')
+
+        # Skenario nyata: barang baru tanpa histori penjualan (rekomendasi_restock = None)
+        resp = self.client.get('/prediksi')
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(b'Barang Tanpa Histori', resp.data)
+
+        # Skenario eksplisit: field numerik baris bernilai None
+        fake_plan = {
+            'jumlah_barang_direstok': 0,
+            'jumlah_barang_kritis': 0,
+            'total_anggaran_restok_formatted': '0.00',
+            'mape_gabungan': None,
+            'mae_gabungan': None,
+            'rmse_gabungan': None,
+            'perbandingan_alpha': {},
+            'tren_penjualan': [],
+            'metode': 'Hybrid AI',
+            'barang': [{
+                'tier_prioritas': 'P5_DEAD_STOCK',
+                'hari_habis_stok': None,
+                'nama_barang': 'Produk None Guard',
+                'stok_saat_ini': None,
+                'total_terjual_28_hari': None,
+                'metode_peramalan': 'SES',
+                'status_data_label': 'Data Awal',
+                'alasan_pemilihan_model': 'Belum ada histori',
+                'mape_persen': None,
+                'mae': None,
+                'rmse': None,
+                'jumlah_data_uji': None,
+                'prediksi_penjualan': None,
+                'prediksi_murni_ses': None,
+                'buffer_safety_stock': None,
+                'persentase_safety_stock': None,
+                'buffer_adaptif': None,
+                'stok_target_7_hari': None,
+                'rekomendasi_restock': None,
+                'estimasi_modal_restok': '5000.00',
+                'alasan_rekomendasi': 'Uji nilai None',
+            }],
+        }
+        with patch('app.ui.routes.restock_plan', return_value=fake_plan):
+            patched_resp = self.client.get('/prediksi')
+            self.assertEqual(patched_resp.status_code, 200)
+            self.assertIn(b'Produk None Guard', patched_resp.data)
+
 
 if __name__ == '__main__':
     unittest.main()

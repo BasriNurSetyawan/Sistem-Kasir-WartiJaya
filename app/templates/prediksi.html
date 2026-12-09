@@ -181,7 +181,7 @@
             {% if row.rmse is not none %}
               <br><small class="muted">RMSE: {{ row.rmse }} unit</small>
             {% endif %}
-            {% if row.jumlah_data_uji is not none and row.jumlah_data_uji > 0 %}
+            {% if (row.jumlah_data_uji or 0) > 0 %}
               <br><small style="color:#0284c7;">({{ row.jumlah_data_uji }} jendela uji)</small>
             {% endif %}
           </td>
@@ -192,13 +192,13 @@
           <td>{% if row.stok_target_7_hari is not none %}<b>{{ row.stok_target_7_hari }}</b> unit{% else %}—{% endif %}</td>
           <td>
             {% if row.rekomendasi_restock is not none %}
-              <b class="{{ 'amount' if row.rekomendasi_restock > 0 else '' }}" style="font-size:13px;">
+              <b class="{{ 'amount' if (row.rekomendasi_restock or 0) > 0 else '' }}" style="font-size:13px;">
                 {{ row.rekomendasi_restock }} unit
               </b>
             {% else %}—{% endif %}
           </td>
           <td>
-            {% if row.estimasi_modal_restok and row.rekomendasi_restock > 0 %}
+            {% if row.estimasi_modal_restok and (row.rekomendasi_restock or 0) > 0 %}
               Rp {{ row.estimasi_modal_restok }}
             {% else %}—{% endif %}
           </td>
@@ -302,7 +302,7 @@
           <td>{{ c.terjual_28h }} unit</td>
           <td>{{ c.velocity }} /hari</td>
           <td>{{ c.turnover }}x</td>
-          <td>Rp {{ "{:,.2f}".format(c.revenue_28h) }}</td>
+          <td>Rp {{ "{:,.2f}".format(c.revenue_28h or 0) }}</td>
           <td style="white-space:normal; max-width:280px;"><small>{{ c.rekomendasi_tindakan }}</small></td>
         </tr>
         {% endfor %}
