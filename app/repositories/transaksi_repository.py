@@ -119,9 +119,13 @@ def mark_receipt_paid(header_id, user_id=None):
     if header is None:
         return None
     if header.status_bayar == 'kasbon':
+        total = sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
+                     for detail in header.detail), Decimal('0.00'))
         header.status_bayar = 'lunas'
+        header.nominal_bayar = total
+        header.sisa_piutang = Decimal('0.00')
         record_audit('kasbon_dilunasi', 'transaksi_header', header.id, user_id=user_id,
-                     detail={'nama_pelanggan': header.nama_pelanggan})
+                     detail={'nama_pelanggan': header.nama_pelanggan, 'total_belanja': str(total)})
         db.session.commit()
     return header
 
@@ -179,13 +183,19 @@ def payment_totals(start, until):
         total = sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
                      for detail in header.detail), Decimal('0'))
         if header.status_bayar == 'kasbon':
-            receivable += total
+            paid += min(max(Decimal(str(header.nominal_bayar or 0)), Decimal('0')), total)
+            stored_receivable = header.sisa_piutang
+            receivable += (Decimal(str(stored_receivable)) if stored_receivable is not None
+                           else max(total - Decimal(str(header.nominal_bayar or 0)), Decimal('0')))
         else:
             paid += total
     for sale in db.session.query(Transaksi).filter(Transaksi.tanggal.between(start, until)).all():
         total = Decimal(str(sale.harga_satuan)) * sale.jumlah_terjual
         if sale.status_bayar == 'kasbon':
-            receivable += total
+            paid += min(max(Decimal(str(sale.nominal_bayar or 0)), Decimal('0')), total)
+            stored_receivable = sale.sisa_piutang
+            receivable += (Decimal(str(stored_receivable)) if stored_receivable is not None
+                           else max(total - Decimal(str(sale.nominal_bayar or 0)), Decimal('0')))
         else:
             paid += total
     return {'uang_masuk': paid, 'piutang_kasbon': receivable}
@@ -241,9 +251,14 @@ def latest_receipts(limit=50):
     for header in headers:
         lines = [{'nama_barang': line.barang.nama_barang, 'jumlah_terjual': line.jumlah_terjual,
                   'subtotal': str(line.harga_satuan * line.jumlah_terjual)} for line in header.detail]
+        total = sum((Decimal(line['subtotal']) for line in lines), Decimal('0.00'))
+        paid = min(max(Decimal(str(header.nominal_bayar or 0)), Decimal('0')), total)
+        receivable = (Decimal(str(header.sisa_piutang)) if header.sisa_piutang is not None
+                      else max(total - paid, Decimal('0.00')))
         receipts.append({'id': header.id, 'kode': f'TRX-{header.id}', 'tanggal': header.dibuat_pada.isoformat(),
-                         'items': lines, 'total': str(sum(Decimal(line['subtotal']) for line in lines)),
-                         'status_bayar': header.status_bayar, 'nama_pelanggan': header.nama_pelanggan})
+                         'items': lines, 'total': str(total), 'status_bayar': header.status_bayar,
+                         'nama_pelanggan': header.nama_pelanggan, 'nominal_bayar': str(paid),
+                         'sisa_piutang': str(receivable)})
     legacy = db.session.query(Transaksi).options(joinedload(Transaksi.barang)).order_by(
         Transaksi.tanggal.desc(), Transaksi.id.desc()).limit(limit).all()
     for sale in legacy:
@@ -252,7 +267,11 @@ def latest_receipts(limit=50):
                          'items': [{'nama_barang': sale.barang.nama_barang if sale.barang else 'Barang',
                                     'jumlah_terjual': sale.jumlah_terjual, 'subtotal': str(subtotal)}],
                          'total': str(subtotal), 'status_bayar': sale.status_bayar,
-                         'nama_pelanggan': sale.nama_pelanggan})
+                         'nama_pelanggan': sale.nama_pelanggan,
+                         'nominal_bayar': str(min(max(Decimal(str(sale.nominal_bayar or 0)), Decimal('0')), subtotal)),
+                         'sisa_piutang': str(sale.sisa_piutang if sale.sisa_piutang is not None
+                                             else max(subtotal - Decimal(str(sale.nominal_bayar or 0)), Decimal('0')) )
+                         if sale.status_bayar == 'kasbon' else '0.00'})
     return sorted(receipts, key=lambda row: (row['tanggal'], row['id']), reverse=True)[:limit]
 
 

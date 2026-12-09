@@ -126,7 +126,10 @@ def dashboard():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat dashboard UI')
         flash('Dashboard gagal dimuat dari database.', 'error')
-        report = {'total_transaksi': 0, 'jumlah_terjual': 0, 'total_penghasilan': '0.00', 'harian': []}
+        report = {
+            'total_transaksi': 0, 'jumlah_terjual': 0, 'total_penghasilan': '0.00',
+            'uang_masuk': '0.00', 'piutang_kasbon': '0.00', 'harian': [],
+        }
         items = None
         recent_sales = []
         purchase_summaries = None

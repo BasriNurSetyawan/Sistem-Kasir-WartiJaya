@@ -475,6 +475,32 @@ class ApiTestCase(unittest.TestCase):
                 operasi='transaksi_dibuat', entitas='transaksi_header', entitas_id=header.id,
             ).first())
 
+    def test_kasbon_dp_enters_rekap_and_tandai_lunas_collects_remaining_amount(self):
+        item_id = self.create_item(stock=5, price=14000, name='Barang DP Rekap')
+        saved = self.client.post('/api/transaksi/cart', headers=self.headers, json={
+            'items': [{'barang_id': item_id, 'jumlah_terjual': 1}],
+            'nominal_bayar': '10000', 'status_bayar': 'kasbon', 'nama_pelanggan': 'Budi Rekap',
+        })
+        self.assertEqual(saved.status_code, 201, saved.json)
+        with self.app.app_context():
+            header = TransaksiHeader.query.one()
+            header_id = header.id
+            self.assertEqual(header.nominal_bayar, Decimal('10000.00'))
+            self.assertEqual(header.sisa_piutang, Decimal('4000.00'))
+        before = self.client.get('/api/rekap/harian', headers=self.headers)
+        self.assertEqual(before.json['total_penghasilan'], '14000.00')
+        self.assertEqual(before.json['uang_masuk'], '10000.00')
+        self.assertEqual(before.json['piutang_kasbon'], '4000.00')
+
+        self.login_ui('admin-test', 'Admin-test-password-123!')
+        page = self.client.get('/rekap')
+        csrf = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+        paid = self.client.post(f'/rekap/transaksi/{header_id}/lunas', data={'csrf_token': csrf})
+        self.assertEqual(paid.status_code, 302)
+        after = self.client.get('/api/rekap/harian', headers=self.headers)
+        self.assertEqual(after.json['uang_masuk'], '14000.00')
+        self.assertEqual(after.json['piutang_kasbon'], '0.00')
+
     def test_transaction_page_contains_automatic_kasbon_validation_logic(self):
         self.create_item(stock=2, price=100, name='Barang Validasi')
         self.login_ui('admin-test', 'Admin-test-password-123!')

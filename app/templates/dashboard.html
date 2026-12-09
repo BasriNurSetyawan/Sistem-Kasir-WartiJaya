@@ -4,6 +4,8 @@
 <div class="page-heading"><div><span class="eyebrow">RINGKASAN HARI INI</span><h1>Selamat datang, {{ current_user.username }}</h1><p>Pantau aktivitas toko dan akses menu yang Anda perlukan.</p></div><a class="button primary" href="{{ url_for('ui.transaksi') }}">＋ Catat transaksi</a></div>
 <section class="stat-grid">
   <article class="stat-card"><div class="stat-top"><span>Penghasilan hari ini</span><span class="stat-icon green">Rp</span></div><strong>Rp {{ report.total_penghasilan }}</strong><small>Omzet kotor dari transaksi penjualan</small></article>
+  <article class="stat-card"><div class="stat-top"><span>Uang masuk</span><span class="stat-icon green">Rp</span></div><strong>Rp {{ report.uang_masuk }}</strong><small>Termasuk DP Kasbon</small></article>
+  <article class="stat-card"><div class="stat-top"><span>Piutang kasbon</span><span class="stat-icon amber">Rp</span></div><strong>Rp {{ report.piutang_kasbon }}</strong><small>Sisa belum lunas</small></article>
   <article class="stat-card"><div class="stat-top"><span>Unit terjual</span><span class="stat-icon blue">▤</span></div><strong>{{ report.jumlah_terjual }}</strong><small>{{ report.total_transaksi }} transaksi hari ini</small></article>
   <article class="stat-card"><div class="stat-top"><span>Barang terdaftar</span><span class="stat-icon amber">▦</span></div><strong>{{ item_count }}</strong><small>Data pada katalog toko</small></article>
 </section>
