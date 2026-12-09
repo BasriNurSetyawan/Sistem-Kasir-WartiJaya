@@ -80,10 +80,10 @@ def payment_args(data):
     if customer is not None and not isinstance(customer, str):
         raise ValueError('nama_pelanggan harus berupa teks.')
     customer = customer.strip() if isinstance(customer, str) else None
-    if status == 'kasbon' and not customer:
-        raise ValueError('Nama pelanggan wajib diisi untuk transaksi kasbon.')
     if customer and len(customer) > 100:
         raise ValueError('nama_pelanggan maksimal 100 karakter.')
+    if status == 'kasbon' and not customer:
+        customer = 'Pelanggan Umum'
     return status, customer or None
 
 

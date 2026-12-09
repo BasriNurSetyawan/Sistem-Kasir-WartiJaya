@@ -16,6 +16,20 @@
     </div>
   </div>
 
+  <div id="last-receipt-banner" class="panel" hidden style="margin-bottom: 16px; border-left: 4px solid #13866c;">
+    <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
+      <div>
+        <strong id="last-receipt-title">Transaksi terakhir berhasil disimpan.</strong>
+        <p id="last-receipt-meta" class="muted" style="margin: 2px 0 0;"></p>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+        <a id="last-receipt-print" class="button primary small" href="#" target="_blank" hidden>Cetak Struk Thermal</a>
+        <button id="last-receipt-wa" class="button whatsapp-button small" type="button">Kirim WhatsApp (Opsional)</button>
+        <button id="last-receipt-close" class="button secondary small" type="button" aria-label="Tutup banner">&times;</button>
+      </div>
+    </div>
+  </div>
+
   <div class="two-col-layout">
     <section class="panel form-panel">
       <div class="panel-heading">
@@ -74,8 +88,8 @@
             <input id="buyer-wa" type="tel" autocomplete="tel" placeholder="Contoh: 081234567890">
           </label>
           <label class="checkout-field" for="buyer-paid">
-            <span class="checkout-label">Nominal(Opsional)</span>
-            <input id="buyer-paid" name="nominal_bayar" type="number" min="0" step="1" inputmode="numeric" placeholder="Contoh: 50000">
+            <span class="checkout-label">Nominal</span>
+            <input id="buyer-paid" name="nominal_bayar" type="number" min="0" step="1" inputmode="numeric" placeholder="Kosong/0 = Kasbon penuh">
           </label>
           <label class="checkout-field" for="payment-status">
             <span class="checkout-label">Status pembayaran</span>
@@ -86,12 +100,8 @@
             </select>
           </label>
           <label class="checkout-field" for="customer-name">
-            <span class="checkout-label">Pilih pelanggan tetap (opsional)</span>
-            <select id="customer-profile"><option value="">Pelanggan baru / ketik nama</option>{% for customer in customers %}<option value="{{ customer.nama }}" data-limit="{{ customer.limit_kasbon }}">{{ customer.nama }}{% if customer.limit_kasbon > 0 %} · limit Rp {{ customer.limit_kasbon }}{% endif %}</option>{% endfor %}</select>
-          </label>
-          <label class="checkout-field" for="customer-name">
-            <span class="checkout-label">Nama Pelanggan <small class="checkout-badge">Wajib untuk kasbon</small></span>
-            <input id="customer-name" name="nama_pelanggan" maxlength="100" placeholder="Nama pelanggan kasbon">
+            <span class="checkout-label">Nama Pelanggan <small class="checkout-badge">Opsional (default: Pelanggan Umum)</small></span>
+            <input id="customer-name" name="nama_pelanggan" maxlength="100" placeholder="Kosongkan untuk Pelanggan Umum">
           </label>
         </div>
         <p id="offline-queue-status" aria-live="polite"></p>

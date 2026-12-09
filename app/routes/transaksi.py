@@ -48,6 +48,7 @@ def catat_transaksi():
         item_id, quantity, sold_on = sale_args(data, business_today())
         status_bayar, nama_pelanggan = payment_args(data)
         nominal_bayar = payment_amount(data)
+        has_nominal = 'nominal_bayar' in data or 'bayar' in data
         diskon = Decimal(str(data.get('diskon_rp', 0) or 0))
         if not diskon.is_finite() or diskon < 0:
             raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
@@ -64,6 +65,7 @@ def catat_transaksi():
                     return_header=True, user_id=getattr(g, 'api_user_id', None),
                     status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
                     nominal_bayar=nominal_bayar, diskon=diskon,
+                    auto_kasbon_on_empty=has_nominal,
                 )
                 return {'pesan': 'Transaksi berhasil', 'sisa_stok': remaining}, transaction_id
             payload, status = execute_idempotent_transaction(
@@ -76,7 +78,8 @@ def catat_transaksi():
             return jsonify(payload), status
         remaining = record_sale(item_id, quantity, sold_on, user_id=getattr(g, 'api_user_id', None),
                                 status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
-                                nominal_bayar=nominal_bayar)
+                                nominal_bayar=nominal_bayar,
+                                auto_kasbon_on_empty=has_nominal)
     except IdempotencyConflict as exc:
         return jsonify({'error': str(exc)}), 409
     except ItemNotFound:
@@ -98,6 +101,7 @@ def catat_transaksi_keranjang():
         lines, sold_on = sale_batch_args(data, business_today())
         status_bayar, nama_pelanggan = payment_args(data)
         nominal_bayar = payment_amount(data)
+        has_nominal = 'nominal_bayar' in data or 'bayar' in data
         diskon = Decimal(str(data.get('diskon_rp', 0) or 0))
         if not diskon.is_finite() or diskon < 0:
             raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
@@ -112,6 +116,7 @@ def catat_transaksi_keranjang():
                     commit=False, return_header=True, user_id=getattr(g, 'api_user_id', None),
                     status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
                     nominal_bayar=nominal_bayar, diskon=diskon,
+                    auto_kasbon_on_empty=has_nominal,
                 )
                 return {
                     'pesan': 'Transaksi berhasil', 'sisa_stok': remaining,
@@ -126,7 +131,8 @@ def catat_transaksi_keranjang():
             return jsonify(payload), status
         remaining = record_sale_batch(lines, sold_on, user_id=getattr(g, 'api_user_id', None),
                                       status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
-                                      nominal_bayar=nominal_bayar, diskon=diskon)
+                                      nominal_bayar=nominal_bayar, diskon=diskon,
+                                      auto_kasbon_on_empty=has_nominal)
     except IdempotencyConflict as exc:
         return jsonify({'error': str(exc)}), 409
     except ItemNotFound:

@@ -13,7 +13,6 @@
   const cartPayload = document.getElementById('cart-payload');
   const paidInput = document.getElementById('buyer-paid');
   const discountInput = document.getElementById('discount-amount');
-  const customerProfile = document.getElementById('customer-profile');
   const paymentStatusInput = document.getElementById('payment-status');
   const summaryItemCount = document.getElementById('summary-item-count');
   const summaryTotal = document.getElementById('summary-total');
@@ -30,6 +29,18 @@
   let requestNumber = 0;
   let debounceTimer;
   let autoKasbon = false;
+  let isSubmitting = false;
+
+  const generateIdempotencyKey = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+      const r = Math.random() * 16 | 0;
+      return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+    });
+  };
+  let currentIdempotencyKey = generateIdempotencyKey();
 
   const formatRupiah = value => `Rp ${Math.max(0, Number(value) || 0).toLocaleString('id-ID')}`;
 
@@ -46,7 +57,7 @@
     summaryItemCount.textContent = `${itemCount} item (${unitCount} unit)`;
     summaryTotal.textContent = formatRupiah(total);
     summaryPaid.textContent = formatRupiah(paid);
-    const underpaid = paid > 0 && paid < total;
+    const underpaid = total > 0 && paid < total;
     const lunasOption = paymentStatusInput?.querySelector('option[value="lunas"]');
     const transferOption = paymentStatusInput?.querySelector('option[value="transfer_qris"]');
     if (lunasOption) lunasOption.disabled = underpaid;
@@ -54,20 +65,20 @@
     if (underpaid) {
       if (paymentStatusInput.value !== 'kasbon') autoKasbon = true;
       paymentStatusInput.value = 'kasbon';
-    } else if (autoKasbon && (paid === 0 || paid >= total)) {
+    } else if (autoKasbon && paid >= total) {
       paymentStatusInput.value = 'lunas';
       autoKasbon = false;
     }
     summaryChange.dataset.state = 'empty';
-    if (underpaid) {
+    if (total > 0 && paid <= 0) {
+      summaryChange.dataset.state = 'debt';
+      summaryChangeValue.textContent = `Dicatat sebagai Kasbon (Piutang): ${formatRupiah(total)}`;
+    } else if (underpaid) {
       summaryChange.dataset.state = 'short';
       summaryChangeValue.textContent = `Nominal kurang dari total belanja — status otomatis dialihkan ke Kasbon (Sisa Piutang: ${formatRupiah(total - paid)})`;
     } else if (paymentStatusInput?.value === 'kasbon' && total > 0) {
       summaryChange.dataset.state = 'debt';
       summaryChangeValue.textContent = `Dicatat sebagai Kasbon (Piutang): ${formatRupiah(total)}`;
-    } else if (paymentStatusInput?.value === 'lunas' && paid > 0 && paid < total) {
-      summaryChange.dataset.state = 'short';
-      summaryChangeValue.textContent = `Kurang Bayar: ${formatRupiah(total - paid)}`;
     } else if (total > 0 && paid >= total) {
       summaryChange.dataset.state = 'success';
       summaryChangeValue.textContent = formatRupiah(paid - total);
@@ -244,6 +255,9 @@
       remove.textContent = 'Hapus';
       remove.addEventListener('click', () => {
         cart.delete(itemId);
+        if (!cart.size) {
+          currentIdempotencyKey = generateIdempotencyKey();
+        }
         renderCart();
       });
       action.append(remove);
@@ -356,19 +370,13 @@
     closeList();
   });
 
-  form.addEventListener('submit', (event) => {
-    if (!cart.size) {
-      event.preventDefault();
-      addButton.focus();
-      status.textContent = 'Tambahkan minimal satu barang sebelum menyimpan transaksi.';
-    }
-  });
   const waInput = document.getElementById('buyer-wa');
   // Payment controls also drive the live cashier summary above.
   const customerInput = document.getElementById('customer-name');
   const queueStatus = document.getElementById('offline-queue-status');
   const syncButton = document.getElementById('sync-pending-sales');
   const receiptButton = document.getElementById('whatsapp-send');
+  const LAST_RECEIPT_KEY = 'warti-jaya-last-receipt';
   const QUEUE_KEY = 'warti-jaya-pending-sales-v1';
   const readQueue = () => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; } };
   const writeQueue = queue => { localStorage.setItem(QUEUE_KEY, JSON.stringify(queue)); updateQueueStatus(); };
@@ -382,7 +390,12 @@
   const saveTransaction = async pending => {
     const response = await fetch('/transaksi/simpan', {
       method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+        'Idempotency-Key': pending.client_key,
+        'Accept': 'application/json',
+      },
       body: JSON.stringify({ ...pending, csrf_token: csrfToken })
     });
     if (!response.ok) {
@@ -394,60 +407,121 @@
   const flushQueue = async () => {
     if (!navigator.onLine) { updateQueueStatus(); showAppNotification('warning', 'Anda sedang offline. Transaksi tetap menunggu sinkronisasi.'); return; }
     let queue = readQueue();
+    let syncedAny = false;
     while (queue.length) {
       try {
         const pending = queue[0];
         const receipt = await saveTransaction(pending);
         queue = queue.slice(1); writeQueue(queue);
-        showReceipt(receipt, pending);
+        syncedAny = true;
+        saveLastReceiptToSession(receipt, pending);
       } catch (error) { queueStatus.textContent = `Menunggu Koneksi (Offline) · ${queue.length} transaksi tertunda`; showAppNotification('warning', error.message || 'Sinkronisasi tertunda sampai koneksi tersedia.'); return; }
     }
+    if (syncedAny) {
+      window.location.reload();
+    }
+  };
+  const saveLastReceiptToSession = (receipt, pending) => {
+    const payload = {
+      ...receipt,
+      items: receipt.items,
+      bayar: pending.bayar || undefined,
+      kembalian: pending.bayar ? Math.max(0, Number(pending.bayar) - Number(receipt.total)) : undefined,
+      nomor_wa: pending.nomor_wa || '',
+    };
+    try {
+      sessionStorage.setItem(LAST_RECEIPT_KEY, JSON.stringify(payload));
+    } catch { /* Ignore sessionStorage quota errors. */ }
+    return payload;
+  };
+  const renderLastReceiptBanner = () => {
+    const banner = document.getElementById('last-receipt-banner');
+    if (!banner) return;
+    let payload = null;
+    try {
+      const raw = sessionStorage.getItem(LAST_RECEIPT_KEY);
+      if (raw) payload = JSON.parse(raw);
+    } catch {
+      payload = null;
+    }
+    if (!payload) return;
+    const titleEl = document.getElementById('last-receipt-title');
+    const metaEl = document.getElementById('last-receipt-meta');
+    const printEl = document.getElementById('last-receipt-print');
+    const waEl = document.getElementById('last-receipt-wa');
+    const closeEl = document.getElementById('last-receipt-close');
+    if (titleEl) titleEl.textContent = `Transaksi ${payload.kode || ''} berhasil disimpan.`.trim();
+    if (metaEl) {
+      const statusText = payload.status_bayar === 'kasbon'
+        ? `Kasbon (${payload.nama_pelanggan || 'Pelanggan Umum'}) · Sisa Rp ${Number(payload.sisa_piutang || 0).toLocaleString('id-ID')}`
+        : `Total Rp ${Number(payload.total || 0).toLocaleString('id-ID')}`;
+      metaEl.textContent = statusText;
+    }
+    if (printEl && payload.id) {
+      printEl.href = `/rekap/struk/${payload.id}?auto_print=1`;
+      printEl.hidden = false;
+    }
+    if (waEl) {
+      waEl.onclick = () => window.kirimStrukWhatsApp?.(payload);
+    }
+    if (closeEl) {
+      closeEl.onclick = () => {
+        banner.hidden = true;
+        try { sessionStorage.removeItem(LAST_RECEIPT_KEY); } catch { /* noop */ }
+      };
+    }
+    banner.hidden = false;
   };
   const showReceipt = (receipt, pending) => {
-    const payload = { ...receipt, items: receipt.items, bayar: pending.bayar || undefined,
-      kembalian: pending.bayar ? Math.max(0, Number(pending.bayar) - Number(receipt.total)) : undefined,
-      nomor_wa: pending.nomor_wa || '' };
+    const payload = saveLastReceiptToSession(receipt, pending);
     queueStatus.textContent = `Transaksi ${receipt.kode} berhasil disimpan.`;
     showAppNotification('success', `Transaksi ${receipt.kode || receipt.id || ''} berhasil disimpan.`.trim());
-    receiptButton.hidden = false;
-    receiptButton.onclick = () => window.kirimStrukWhatsApp(payload);
+    if (pending.nomor_wa && typeof window.kirimStrukWhatsApp === 'function') {
+      window.kirimStrukWhatsApp(payload);
+    }
     cart.clear();
     paidInput.value = '';
     paymentStatusInput.value = 'lunas';
     if (discountInput) discountInput.value = '0';
+    currentIdempotencyKey = generateIdempotencyKey();
     renderCart();
+    window.location.reload();
   };
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (isSubmitting) return;
     const submitButton = form.querySelector('.transaction-submit');
-    if (!cart.size) { showAppNotification('error', 'Tambahkan minimal satu barang sebelum menyimpan transaksi.'); return; }
+    if (!cart.size) {
+      addButton.focus();
+      status.textContent = 'Tambahkan minimal satu barang sebelum menyimpan transaksi.';
+      showAppNotification('error', 'Tambahkan minimal satu barang sebelum menyimpan transaksi.');
+      return;
+    }
     if (Number(discountInput?.value || 0) > calculateCartSubtotal()) {
       showAppNotification('error', 'Diskon tidak boleh melebihi subtotal transaksi.'); return;
     }
-    if (paymentStatusInput.value === 'kasbon' && !customerInput.value.trim()) {
-      customerInput.setCustomValidity('Nama pelanggan wajib diisi untuk kasbon.');
-      customerInput.reportValidity();
-      const nominal = Number(paidInput.value || 0);
-      const total = calculateCartTotal();
-      if (nominal > 0 && nominal < total) {
-        showAppNotification('warning', 'Nominal kurang dari total belanja. Status otomatis menjadi Kasbon, silakan isi Nama Pelanggan.');
-      } else {
-        showAppNotification('error', 'Nama pelanggan wajib diisi untuk transaksi kasbon.');
-      }
-      return;
-    }
     customerInput.setCustomValidity('');
+    isSubmitting = true;
     submitButton.disabled = true;
     submitButton.textContent = 'Menyimpan transaksi...';
     showAppNotification('info', 'Menyimpan transaksi...');
-    const pending = { client_key: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    const rawNominal = Number(paidInput.value || 0);
+    const cartTotal = calculateCartTotal();
+    const effectiveStatus = rawNominal <= 0 || rawNominal < cartTotal
+      ? 'kasbon'
+      : (paymentStatusInput.value === 'kasbon' ? 'lunas' : paymentStatusInput.value);
+    const attemptKey = currentIdempotencyKey || generateIdempotencyKey();
+    currentIdempotencyKey = attemptKey;
+    const pending = { client_key: attemptKey,
       items: [...cart.values()].map(line => ({ barang_id: line.barang_id, jumlah_terjual: line.jumlah_terjual, satuan: line.satuan })),
-      tanggal: form.querySelector('[name="tanggal"]').value, nomor_wa: waInput.value.trim(), bayar: paidInput.value || '',
-      status_bayar: paymentStatusInput.value, nama_pelanggan: customerInput.value.trim(),
+      tanggal: form.querySelector('[name="tanggal"]').value, nomor_wa: waInput.value.trim(),
+      status_bayar: effectiveStatus, nama_pelanggan: customerInput.value.trim(),
       nominal_bayar: paidInput.value || '', bayar: paidInput.value || '',
       diskon_rp: discountInput?.value || '0' };
+    let succeeded = false;
     try {
       const receipt = await saveTransaction(pending);
+      succeeded = true;
       showReceipt(receipt, pending);
     } catch (error) {
       if (!navigator.onLine || error instanceof TypeError) {
@@ -460,16 +534,18 @@
         showAppNotification('error', error.message || 'Transaksi gagal disimpan.');
       }
     } finally {
+      isSubmitting = false;
       submitButton.disabled = false;
       submitButton.textContent = 'Simpan Transaksi';
+      window.finishAppFormLoading?.(form);
+      if (!succeeded) {
+        currentIdempotencyKey = generateIdempotencyKey();
+      }
     }
   });
   syncButton.addEventListener('click', flushQueue);
   paidInput.addEventListener('input', updateCashierSummary);
   discountInput?.addEventListener('input', updateCashierSummary);
-  customerProfile?.addEventListener('change', () => {
-    if (customerProfile.value) customerInput.value = customerProfile.value;
-  });
   paymentStatusInput.addEventListener('change', updateCashierSummary);
   document.querySelectorAll('.quick-payment').forEach(button => {
     button.addEventListener('click', () => {
@@ -482,6 +558,7 @@
   navigator.serviceWorker?.addEventListener('message', event => {
     if (event.data?.type === 'SYNC_PENDING_SALES') flushQueue();
   });
+  renderLastReceiptBanner();
   updateQueueStatus();
   quantityInput.addEventListener('input', () => quantityInput.setCustomValidity(''));
   renderCart();

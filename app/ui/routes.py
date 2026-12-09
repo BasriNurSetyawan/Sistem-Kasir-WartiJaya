@@ -77,6 +77,16 @@ def protect_ui():
     g.current_user = user
 
 
+@ui_bp.after_request
+def add_no_store_header(response):
+    if (
+        getattr(g, 'current_user', None) is not None
+        and response.mimetype == 'text/html'
+    ):
+        response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 def admin_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
@@ -313,35 +323,6 @@ def pengguna():
     if request.method == 'POST':
         if g.current_user.role != 'admin':
             abort(403)
-        if request.form.get('action') == 'pelanggan':
-            from app.models import Pelanggan
-            name = ' '.join(request.form.get('nama', '').split())
-            try:
-                limit = Decimal(request.form.get('limit_kasbon', '0') or '0')
-                if not name or len(name) > 100 or not limit.is_finite() or limit < 0:
-                    raise ValueError('Nama pelanggan dan limit kasbon harus valid.')
-                customer_id = request.form.get('pelanggan_id')
-                customer = db.session.get(Pelanggan, int(customer_id)) if customer_id else None
-                if customer is None:
-                    customer = db.session.scalar(db.select(Pelanggan).where(
-                        db.func.lower(Pelanggan.nama) == name.casefold()).limit(1))
-                if customer is None:
-                    customer = Pelanggan(nama=name)
-                    db.session.add(customer)
-                customer.nama = name
-                customer.telepon = request.form.get('telepon', '').strip() or None
-                customer.alamat = request.form.get('alamat', '').strip() or None
-                customer.limit_kasbon = limit
-                db.session.flush()
-                record_audit('profil_pelanggan_diperbarui', 'pelanggan', customer.id,
-                             user_id=g.current_user.id,
-                             detail={'nama': name, 'limit_kasbon': str(limit)})
-                db.session.commit()
-                flash('Profil pelanggan tersimpan.', 'success')
-            except (ValueError, TypeError, InvalidOperation) as exc:
-                db.session.rollback()
-                flash(str(exc), 'error')
-            return redirect(url_for('ui.pengguna'))
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         role = request.form.get('role', '')
@@ -362,13 +343,10 @@ def pengguna():
                 flash('Username sudah digunakan atau akun gagal disimpan.', 'error')
     users = []
     audit_logs = []
-    customers = []
     if g.current_user.role == 'admin':
         try:
             users = pengguna_service.list_users()
             audit_logs = pengguna_service.latest_audit_logs(50)
-            from app.models import Pelanggan
-            customers = db.session.scalars(db.select(Pelanggan).order_by(Pelanggan.nama)).all()
         except SQLAlchemyError:
             current_app.logger.exception('Gagal memuat pengguna/audit log')
     storage = {'available': False, 'size_bytes': 0, 'size_label': 'N/A', 'limit_label': '512 MB'}
@@ -379,7 +357,7 @@ def pengguna():
             storage.update(available=True, size_bytes=size,
                            size_label=f'{size / (1024 * 1024):.2f} MB')
     return render_template('pengguna.html', users=users, storage=storage,
-                           audit_logs=audit_logs, customers=customers)
+                           audit_logs=audit_logs)
 
 
 @ui_bp.post('/pengguna/password')
@@ -628,6 +606,7 @@ def transaksi():
                     raise ValueError('tanggal tidak boleh berada di masa depan.')
                 status_bayar, nama_pelanggan = payment_args(request.form)
                 nominal_bayar = payment_amount(request.form)
+                has_nominal = 'nominal_bayar' in request.form or 'bayar' in request.form
                 diskon = Decimal(request.form.get('diskon_rp', '0') or '0')
                 if not diskon.is_finite() or diskon < 0:
                     raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
@@ -636,6 +615,8 @@ def transaksi():
                     status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
                     nominal_bayar=nominal_bayar,
                     diskon=diskon,
+                    auto_kasbon_on_empty=has_nominal,
+                    auto_kasbon_on_underpaid=True,
                 )
                 flash(
                     f"Transaksi berhasil untuk {len(remaining)} jenis barang.",
@@ -654,6 +635,7 @@ def transaksi():
                 raise ValueError('tanggal tidak boleh berada di masa depan.')
             status_bayar, nama_pelanggan = payment_args(request.form)
             nominal_bayar = payment_amount(request.form)
+            has_nominal = 'nominal_bayar' in request.form or 'bayar' in request.form
             diskon = Decimal(request.form.get('diskon_rp', '0') or '0')
             if not diskon.is_finite() or diskon < 0:
                 raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
@@ -662,6 +644,8 @@ def transaksi():
                 status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
                 nominal_bayar=nominal_bayar,
                 diskon=diskon,
+                auto_kasbon_on_empty=has_nominal,
+                auto_kasbon_on_underpaid=True,
             )
             flash(f'Transaksi berhasil. Stok tersisa {remaining}.', 'success')
             return redirect(url_for('ui.transaksi'))
@@ -682,10 +666,8 @@ def transaksi():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat transaksi melalui UI')
         items_available, recent_sales = False, []
-    from app.models import Pelanggan
-    customers = db.session.scalars(db.select(Pelanggan).order_by(Pelanggan.nama)).all()
     return render_template('transaksi.html', items_available=items_available,
-                           recent_sales=recent_sales, customers=customers)
+                           recent_sales=recent_sales)
 
 
 @ui_bp.post('/transaksi/simpan')
@@ -707,19 +689,20 @@ def simpan_transaksi_json():
             raise ValueError('Tanggal tidak boleh berada di masa depan.')
         status_bayar, nama_pelanggan = payment_args(data)
         nominal_bayar = payment_amount(data)
+        has_nominal = 'nominal_bayar' in data or 'bayar' in data
         diskon = Decimal(str(data.get('diskon_rp', 0) or 0))
         if not diskon.is_finite() or diskon < 0:
             raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
-        client_key = data.get('client_key')
-        if not isinstance(client_key, str) or not 1 <= len(client_key) <= 64:
-            raise ValueError('Kunci transaksi client_key tidak valid.')
+        client_key = (request.headers.get('Idempotency-Key') or data.get('client_key') or '').strip()
+        if not client_key or len(client_key) > 128:
+            raise ValueError('Kunci transaksi Idempotency-Key tidak valid.')
         from app.models import TransaksiHeader
         def operation():
             _, transaction_id = transaksi_service.record_sale_batch(
-                parsed, sold_on, client_key=client_key, commit=False, return_header=True,
+                parsed, sold_on, client_key=client_key[:64], commit=False, return_header=True,
                 user_id=g.current_user.id, status_bayar=status_bayar,
                 nama_pelanggan=nama_pelanggan, nominal_bayar=nominal_bayar,
-                diskon=diskon,
+                diskon=diskon, auto_kasbon_on_empty=has_nominal, auto_kasbon_on_underpaid=True,
             )
             header = db.session.get(TransaksiHeader, transaction_id)
             receipt = {

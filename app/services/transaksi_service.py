@@ -11,7 +11,7 @@ from app import db
 from app.business_time import business_today
 from app.repositories import transaksi_repository
 from app.models import (
-    Barang, DetailTransaksi, IdempotencyRecord, Pelanggan, ReturTransaksi, StockAdjustment,
+    Barang, DetailTransaksi, IdempotencyRecord, ReturTransaksi, StockAdjustment,
     TransaksiHeader,
 )
 from app.audit import record_audit
@@ -34,8 +34,6 @@ def validate_payment(total_belanja, nominal_bayar=Decimal('0'), status_bayar='lu
         raise ValueError('status_bayar harus lunas, transfer_qris, atau kasbon.')
     if nominal > 0 and nominal < total and status_bayar != 'kasbon':
         raise ValueError('Transaksi dengan nominal bayar kurang dari total belanja tidak dapat berstatus Lunas.')
-    if status_bayar == 'kasbon' and not (isinstance(nama_pelanggan, str) and nama_pelanggan.strip()):
-        raise ValueError('Nama pelanggan wajib diisi untuk transaksi kasbon.')
     outstanding = max(total - nominal, Decimal('0.00')) if status_bayar == 'kasbon' else Decimal('0.00')
     return nominal, outstanding
 
@@ -64,10 +62,12 @@ def execute_idempotent_transaction(key, endpoint, payload, operation):
     canonical = json.dumps({'endpoint': endpoint, 'payload': payload}, sort_keys=True,
                            separators=(',', ':'), ensure_ascii=False, default=str)
     request_hash = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+    completed = False
     try:
         result = _existing_idempotency_result(key, endpoint, request_hash)
         if result is not None:
             db.session.rollback()
+            completed = True
             return result
         claim = IdempotencyRecord(
             idempotency_key=key, endpoint=endpoint, request_hash=request_hash,
@@ -80,6 +80,7 @@ def execute_idempotent_transaction(key, endpoint, payload, operation):
         claim.transaksi_id = transaction_id
         claim.response_payload = response_payload
         db.session.commit()
+        completed = True
         return response_payload, 201
     except (IntegrityError, OperationalError) as exc:
         db.session.rollback()
@@ -87,6 +88,7 @@ def execute_idempotent_transaction(key, endpoint, payload, operation):
             result = _existing_idempotency_result(key, endpoint, request_hash)
             if result is not None:
                 db.session.rollback()
+                completed = True
                 return result
         except IdempotencyConflict:
             raise
@@ -94,10 +96,12 @@ def execute_idempotent_transaction(key, endpoint, payload, operation):
             db.session.rollback()
         raise IdempotencyConflict('Request dengan Idempotency-Key yang sama sedang diproses; silakan ulangi.') from exc
     except Exception:
-        # The in_progress claim is part of the sale transaction, so rollback also
-        # removes it and leaves the same key safe to retry after validation errors.
         db.session.rollback()
         raise
+    finally:
+        if not completed:
+            # Ensure no uncommitted in_progress lock lingers after any exception/rollback.
+            db.session.rollback()
 
 
 def record_sale(item_id, quantity, sold_on, **kwargs):
@@ -143,37 +147,33 @@ def record_sale_batch(lines, sold_on, client_key=None, **kwargs):
     discount = discount.quantize(Decimal('0.01'))
     status_bayar = kwargs.get('status_bayar', 'lunas')
     nama_pelanggan = kwargs.get('nama_pelanggan')
-    customer_id = kwargs.pop('pelanggan_id', None)
-    if status_bayar == 'kasbon' and nama_pelanggan:
-        nama_pelanggan = ' '.join(nama_pelanggan.split())
+    kwargs.pop('pelanggan_id', None)
+    auto_kasbon_on_empty = kwargs.pop('auto_kasbon_on_empty', False)
+    auto_kasbon_on_underpaid = kwargs.pop('auto_kasbon_on_underpaid', False)
+    total_akhir = gross - discount
+    nominal_bayar = Decimal(str(kwargs.pop('nominal_bayar', Decimal('0')) or 0)).quantize(Decimal('0.01'))
+    if auto_kasbon_on_empty and nominal_bayar <= 0:
+        status_bayar = 'kasbon'
+        kwargs['status_bayar'] = 'kasbon'
+        nominal_bayar = Decimal('0.00')
+    elif auto_kasbon_on_underpaid and Decimal('0') < nominal_bayar < total_akhir:
+        status_bayar = 'kasbon'
+        kwargs['status_bayar'] = 'kasbon'
+    if status_bayar == 'kasbon':
+        nama_pelanggan = (
+            ' '.join(nama_pelanggan.split())
+            if isinstance(nama_pelanggan, str) and nama_pelanggan.strip()
+            else 'Pelanggan Umum'
+        )
         kwargs['nama_pelanggan'] = nama_pelanggan
-        customer = db.session.scalar(select(Pelanggan).where(
-            func.lower(Pelanggan.nama) == nama_pelanggan.strip().casefold()
-        ).limit(1).with_for_update())
-        if customer is None:
-            customer = Pelanggan(nama=' '.join(nama_pelanggan.split()))
-            db.session.add(customer)
-            db.session.flush()
-        customer_id = customer.id
-    nominal_bayar = kwargs.pop('nominal_bayar', Decimal('0'))
     nominal_bayar, sisa_piutang = validate_payment(
-        gross - discount, nominal_bayar, status_bayar, nama_pelanggan,
+        total_akhir, nominal_bayar, status_bayar, nama_pelanggan,
     )
-    if status_bayar == 'kasbon' and customer_id:
-        customer = db.session.get(Pelanggan, customer_id)
-        if customer and customer.limit_kasbon and customer.limit_kasbon > 0:
-            current = db.session.query(func.coalesce(func.sum(TransaksiHeader.sisa_piutang), 0)).filter(
-                TransaksiHeader.status_bayar == 'kasbon',
-                (TransaksiHeader.pelanggan_id == customer_id)
-                | (func.lower(TransaksiHeader.nama_pelanggan) == customer.nama.casefold()),
-            ).scalar()
-            if Decimal(str(current or 0)) + sisa_piutang > Decimal(str(customer.limit_kasbon)):
-                raise ValueError('Transaksi ditolak: limit kasbon pelanggan akan terlampaui.')
     kwargs.update(nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang)
     try:
         return transaksi_repository.record_sale_batch(
             lines, sold_on, client_key=client_key, diskon=discount,
-            pelanggan_id=customer_id, **kwargs,
+            **kwargs,
         )
     except SQLAlchemyError:
         db.session.rollback()

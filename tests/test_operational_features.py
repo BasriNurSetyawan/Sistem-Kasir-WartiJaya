@@ -16,7 +16,7 @@ from app.models import (
     AuditLog,
     Barang,
     BiayaOperasional,
-    Pelanggan,
+    IdempotencyRecord,
     Pengguna,
     TransaksiHeader,
     TutupKasir,
@@ -105,73 +105,108 @@ class OperationalFeaturesTestCase(unittest.TestCase):
             resp = self.client.post(path, data=data, follow_redirects=False)
             self.assertEqual(resp.status_code, 403, f'POST {path} should forbid kasir')
 
-    def test_customer_profile_auto_save_and_kasbon_limit(self):
+    def test_auto_kasbon_empty_or_zero_nominal_and_no_pelanggan_tetap(self):
         item_id = self._seed_item(name='Minyak Goreng', stok=20, harga=Decimal('30000.00'))
         csrf = self._login('admin-ops', 'Admin-ops-password-123!')
 
-        # Create customer profile with limit_kasbon = 50000
-        resp = self.client.post(
-            '/pengguna',
-            data={
-                'csrf_token': csrf,
-                'action': 'pelanggan',
-                'nama': 'Ibu Sari',
-                'telepon': '08123456789',
-                'alamat': 'Jl. Mawar',
-                'limit_kasbon': '50000',
-            },
-            follow_redirects=True,
-        )
-        self.assertEqual(resp.status_code, 200)
+        # Halaman /transaksi & /pengguna tidak memiliki fitur pelanggan tetap & memiliki Cache-Control: no-store
+        for path in ('/transaksi', '/barang', '/rekap', '/pengguna', '/belanja', '/tutup-kasir'):
+            page = self.client.get(path)
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.headers.get('Cache-Control'), 'no-store')
+            if path == '/transaksi':
+                html = page.get_data(as_text=True)
+                self.assertNotIn('customer-profile', html)
+                self.assertNotIn('Pilih pelanggan tetap', html)
+                self.assertNotIn('Nominal(Opsional)', html)
+            if path == '/pengguna':
+                html = page.get_data(as_text=True)
+                self.assertNotIn('Profil Pelanggan', html)
 
-        # First kasbon (30000 <= 50000) succeeds
+        # Nominal kosong tanpa nama pelanggan -> otomatis kasbon ke 'Pelanggan Umum' sebesar total
         resp1 = self.client.post(
             '/transaksi/simpan',
             json={
-                'client_key': 'ops-kasbon-1',
                 'items': [{'barang_id': item_id, 'jumlah_terjual': 1, 'satuan': 'eceran'}],
-                'status_bayar': 'kasbon',
-                'nama_pelanggan': 'Ibu Sari',
-                'nominal_bayar': '0',
+                'status_bayar': 'lunas',
+                'nama_pelanggan': '',
+                'nominal_bayar': '',
                 'diskon_rp': '0',
             },
-            headers={'X-CSRF-Token': csrf},
+            headers={'X-CSRF-Token': csrf, 'Idempotency-Key': '11111111-1111-4111-8111-111111111111'},
         )
         self.assertEqual(resp1.status_code, 201, resp1.json)
+        self.assertEqual(resp1.json['status_bayar'], 'kasbon')
+        self.assertEqual(resp1.json['nama_pelanggan'], 'Pelanggan Umum')
+        self.assertEqual(Decimal(resp1.json['nominal_bayar']), Decimal('0.00'))
+        self.assertEqual(Decimal(resp1.json['sisa_piutang']), Decimal('30000.00'))
 
-        # Second kasbon (30000 + 30000 > 50000) is blocked
+        # Nominal 0 dengan nama pelanggan -> otomatis kasbon dengan nama tersebut
         resp2 = self.client.post(
             '/transaksi/simpan',
             json={
-                'client_key': 'ops-kasbon-2',
-                'items': [{'barang_id': item_id, 'jumlah_terjual': 1, 'satuan': 'eceran'}],
-                'status_bayar': 'kasbon',
+                'items': [{'barang_id': item_id, 'jumlah_terjual': 2, 'satuan': 'eceran'}],
+                'status_bayar': 'lunas',
                 'nama_pelanggan': 'Ibu Sari',
                 'nominal_bayar': '0',
                 'diskon_rp': '0',
             },
-            headers={'X-CSRF-Token': csrf},
+            headers={'X-CSRF-Token': csrf, 'Idempotency-Key': '22222222-2222-4222-8222-222222222222'},
         )
-        self.assertEqual(resp2.status_code, 400)
-        self.assertIn('limit kasbon', resp2.json['error'].lower())
+        self.assertEqual(resp2.status_code, 201, resp2.json)
+        self.assertEqual(resp2.json['status_bayar'], 'kasbon')
+        self.assertEqual(resp2.json['nama_pelanggan'], 'Ibu Sari')
+        self.assertEqual(Decimal(resp2.json['sisa_piutang']), Decimal('60000.00'))
 
-        # Auto-save new customer on kasbon
+        # Nominal sebagian (0 < nominal < total) -> kasbon dengan sisa piutang = total - nominal
         resp3 = self.client.post(
             '/transaksi/simpan',
             json={
-                'client_key': 'ops-kasbon-3',
                 'items': [{'barang_id': item_id, 'jumlah_terjual': 1, 'satuan': 'eceran'}],
-                'status_bayar': 'kasbon',
-                'nama_pelanggan': 'Pak Budi Baru',
-                'nominal_bayar': '0',
+                'status_bayar': 'lunas',
+                'nama_pelanggan': 'Pak Budi',
+                'nominal_bayar': '10000',
                 'diskon_rp': '0',
             },
-            headers={'X-CSRF-Token': csrf},
+            headers={'X-CSRF-Token': csrf, 'Idempotency-Key': '33333333-3333-4333-8333-333333333333'},
         )
         self.assertEqual(resp3.status_code, 201, resp3.json)
+        self.assertEqual(resp3.json['status_bayar'], 'kasbon')
+        self.assertEqual(Decimal(resp3.json['nominal_bayar']), Decimal('10000.00'))
+        self.assertEqual(Decimal(resp3.json['sisa_piutang']), Decimal('20000.00'))
+
+    def test_idempotency_key_cleanup_and_retry_not_stuck(self):
+        item_id = self._seed_item(name='Beras Ramos', stok=2, harga=Decimal('15000.00'))
+        csrf = self._login('admin-ops', 'Admin-ops-password-123!')
+        key = '44444444-4444-4444-8444-444444444444'
+
+        # Gagal karena stok tidak cukup: lock in-flight harus bersih setelah rollback
+        failed = self.client.post(
+            '/transaksi/simpan',
+            json={
+                'items': [{'barang_id': item_id, 'jumlah_terjual': 5, 'satuan': 'eceran'}],
+                'status_bayar': 'lunas',
+                'nominal_bayar': '75000',
+                'diskon_rp': '0',
+            },
+            headers={'X-CSRF-Token': csrf, 'Idempotency-Key': key},
+        )
+        self.assertEqual(failed.status_code, 400)
         with self.app.app_context():
-            cust = db.session.scalar(db.select(Pelanggan).where(Pelanggan.nama == 'Pak Budi Baru'))
-            self.assertIsNotNone(cust)
+            self.assertIsNone(db.session.scalar(db.select(IdempotencyRecord).where(IdempotencyRecord.idempotency_key == key)))
+
+        # Retry dengan key yang sama setelah memperbaiki jumlah -> sukses, tidak macet 409
+        retried = self.client.post(
+            '/transaksi/simpan',
+            json={
+                'items': [{'barang_id': item_id, 'jumlah_terjual': 1, 'satuan': 'eceran'}],
+                'status_bayar': 'lunas',
+                'nominal_bayar': '15000',
+                'diskon_rp': '0',
+            },
+            headers={'X-CSRF-Token': csrf, 'Idempotency-Key': key},
+        )
+        self.assertEqual(retried.status_code, 201, retried.json)
 
     def test_void_transaksi_restores_stock_excludes_omzet_and_logs_audit(self):
         item_id = self._seed_item(name='Gula Pasir', stok=10, harga=Decimal('15000.00'))
