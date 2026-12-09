@@ -225,3 +225,52 @@
     padding-bottom: 92px;
   }
 }
+
+/* Cashier-style cart details and live payment summary. */
+.cashier-summary {
+  margin-top: 14px;
+  padding: 15px;
+  border: 1px solid #dbe7e2;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #f8fbf9, #eef7f3);
+}
+.cashier-summary-heading,
+.cashier-summary-row,
+.cashier-payment-row,
+.cashier-change {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.cashier-summary-heading { margin-bottom: 10px; color: #29463f; }
+.cashier-summary-heading small { color: #6c8980; font-size: 10px; }
+.cashier-summary-row,
+.cashier-payment-row { padding: 7px 0; color: #58716b; font-size: 12px; }
+.cashier-summary-row strong,
+.cashier-payment-row strong { color: #29463f; }
+.cashier-summary-row.total-row { margin-top: 3px; padding-top: 11px; border-top: 1px solid #d5e5de; }
+.cashier-summary-row.total-row strong { color: #0f766e; font-size: 20px; }
+.quick-payment-buttons { display: flex; flex-wrap: wrap; gap: 7px; margin: 5px 0 10px; }
+.quick-payment { border: 1px solid #bad8cd; border-radius: 7px; padding: 7px 9px; background: #fff; color: #0f766e; font-size: 10px; font-weight: 700; cursor: pointer; }
+.quick-payment:hover { background: #e6f4ef; border-color: #0f766e; }
+.cashier-change { justify-content: flex-end; min-height: 28px; color: #657e77; font-size: 12px; }
+.cashier-change strong { font-size: 16px; }
+.cashier-change[data-state="success"] { color: #0f766e; }
+.cashier-change[data-state="short"] { color: #b45353; }
+.cashier-change[data-state="debt"] { color: #a36f17; }
+.cart-product-cell { min-width: 150px; }
+.cart-product-cell b,
+.cart-product-cell small { display: block; }
+.cart-product-cell small { margin-top: 4px; color: #7b918b; font-size: 10px; }
+.cart-quantity-controls { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.quantity-stepper { width: 25px; height: 25px; border: 1px solid #c8ded5; border-radius: 6px; background: #fff; color: #0f766e; font-weight: 700; cursor: pointer; }
+.quantity-stepper:disabled { cursor: not-allowed; opacity: .4; }
+.cart-subtotal { display: block; margin-bottom: 6px; color: #0f766e; white-space: nowrap; }
+.cart-remove { padding: 5px 8px; }
+@media (max-width: 640px) {
+  .cashier-summary { padding: 13px 12px; }
+  .cashier-summary-row.total-row strong { font-size: 18px; }
+  .cart-product-cell { min-width: 125px; }
+  .cart-subtotal { font-size: 12px; }
+}

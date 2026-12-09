@@ -266,8 +266,14 @@ class ApiTestCase(unittest.TestCase):
         self.assertIn(b'Nomor WhatsApp Pembeli (Opsional)', sale_page)
         self.assertIn(b'Sinkronkan Sekarang', sale_page)
         self.assertIn(b'Kirim Struk via WhatsApp', sale_page)
+        for marker in (b'Ringkasan Kasir', b'Total Belanja', b'Kembalian:',
+                       b'id="summary-item-count"', b'id="summary-total"',
+                       b'id="summary-paid"', b'id="summary-change"',
+                       b'Uang Pas', b'Rp 20.000', b'Rp 50.000', b'Rp 100.000'):
+            self.assertIn(marker, sale_page)
         self.assertLess(sale_page.index(b'id="buyer-wa"'), sale_page.index(b'Simpan Transaksi'))
         self.assertIn(b'checkout-fields', self.client.get('/static/app.css').data)
+        self.assertIn(b'cashier-summary', self.client.get('/static/app.css').data)
         found = self.client.get('/transaksi/saran-barang?q=8991234567890')
         self.assertEqual(found.status_code, 200)
         self.assertEqual(found.json['items'][0]['id'], item_id)

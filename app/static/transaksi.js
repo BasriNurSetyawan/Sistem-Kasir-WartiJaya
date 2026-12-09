@@ -9,6 +9,13 @@
   const addButton = document.getElementById('add-to-cart');
   const cartLines = document.getElementById('cart-lines');
   const cartPayload = document.getElementById('cart-payload');
+  const paidInput = document.getElementById('buyer-paid');
+  const paymentStatusInput = document.getElementById('payment-status');
+  const summaryItemCount = document.getElementById('summary-item-count');
+  const summaryTotal = document.getElementById('summary-total');
+  const summaryPaid = document.getElementById('summary-paid');
+  const summaryChange = document.getElementById('summary-change');
+  const summaryChangeValue = document.getElementById('summary-change-value');
   const csrfToken = form?.querySelector('input[name="csrf_token"]')?.value || '';
   if (!form || !input || !selectedId || !listbox || !status || !details
       || !quantityInput || !addButton || !cartLines || !cartPayload) return;
@@ -18,6 +25,35 @@
   let activeIndex = -1;
   let requestNumber = 0;
   let debounceTimer;
+
+  const formatRupiah = value => `Rp ${Math.max(0, Number(value) || 0).toLocaleString('id-ID')}`;
+
+  const calculateCartTotal = () => [...cart.values()].reduce(
+    (total, line) => total + (Number(line.harga) * Number(line.jumlah_terjual)), 0,
+  );
+
+  const updateCashierSummary = () => {
+    const itemCount = cart.size;
+    const unitCount = [...cart.values()].reduce((total, line) => total + Number(line.jumlah_terjual), 0);
+    const total = calculateCartTotal();
+    const paid = Number(paidInput?.value || 0);
+    summaryItemCount.textContent = `${itemCount} item (${unitCount} unit)`;
+    summaryTotal.textContent = formatRupiah(total);
+    summaryPaid.textContent = formatRupiah(paid);
+    summaryChange.dataset.state = 'empty';
+    if (paymentStatusInput?.value === 'kasbon' && total > 0) {
+      summaryChange.dataset.state = 'debt';
+      summaryChangeValue.textContent = `Dicatat sebagai Kasbon (Piutang): ${formatRupiah(total)}`;
+    } else if (paymentStatusInput?.value === 'lunas' && paid > 0 && paid < total) {
+      summaryChange.dataset.state = 'short';
+      summaryChangeValue.textContent = `Kurang Bayar: ${formatRupiah(total - paid)}`;
+    } else if (total > 0 && paid >= total) {
+      summaryChange.dataset.state = 'success';
+      summaryChangeValue.textContent = formatRupiah(paid - total);
+    } else {
+      summaryChangeValue.textContent = 'Rp 0';
+    }
+  };
 
   const closeList = () => {
     listbox.hidden = true;
@@ -143,17 +179,47 @@
       const name = document.createElement('td');
       const quantity = document.createElement('td');
       const action = document.createElement('td');
+      const nameStrong = document.createElement('b');
+      const priceInfo = document.createElement('small');
+      const quantityControls = document.createElement('div');
+      const decrease = document.createElement('button');
+      const quantityLabel = document.createElement('span');
+      const increase = document.createElement('button');
       const remove = document.createElement('button');
-      name.textContent = line.nama_barang;
-      quantity.textContent = `${line.jumlah_terjual} unit`;
+      const subtotal = document.createElement('strong');
+      name.className = 'cart-product-cell';
+      nameStrong.textContent = line.nama_barang;
+      priceInfo.textContent = `${formatRupiah(line.harga)} × ${line.jumlah_terjual} unit`;
+      name.append(nameStrong, priceInfo);
+      quantityControls.className = 'cart-quantity-controls';
+      decrease.type = increase.type = 'button';
+      decrease.className = increase.className = 'quantity-stepper';
+      decrease.textContent = '−';
+      increase.textContent = '+';
+      quantityLabel.textContent = `${line.jumlah_terjual} unit`;
+      decrease.disabled = line.jumlah_terjual <= 1;
+      increase.disabled = line.jumlah_terjual >= line.stok;
+      decrease.addEventListener('click', () => {
+        line.jumlah_terjual -= 1;
+        renderCart();
+      });
+      increase.addEventListener('click', () => {
+        if (line.jumlah_terjual < line.stok) line.jumlah_terjual += 1;
+        renderCart();
+      });
+      quantityControls.append(decrease, quantityLabel, increase);
+      quantity.append(quantityControls);
+      subtotal.className = 'cart-subtotal';
+      subtotal.textContent = formatRupiah(line.harga * line.jumlah_terjual);
       remove.type = 'button';
-      remove.className = 'button';
+      remove.className = 'button small cart-remove';
       remove.textContent = 'Hapus';
       remove.addEventListener('click', () => {
         cart.delete(itemId);
         renderCart();
       });
       action.append(remove);
+      action.append(subtotal, remove);
       row.append(name, quantity, action);
       cartLines.append(row);
     }
@@ -169,6 +235,7 @@
       barang_id: line.barang_id,
       jumlah_terjual: line.jumlah_terjual
     })));
+    updateCashierSummary();
     updateCrossSell();
   };
 
@@ -238,6 +305,8 @@
     cart.set(item.id, {
       barang_id: item.id,
       nama_barang: item.nama_barang,
+      harga: Number(item.harga),
+      stok: Number(item.stok),
       jumlah_terjual: existing + quantity
     });
     renderCart();
@@ -257,8 +326,7 @@
     }
   });
   const waInput = document.getElementById('buyer-wa');
-  const paidInput = document.getElementById('buyer-paid');
-  const paymentStatusInput = document.getElementById('payment-status');
+  // Payment controls also drive the live cashier summary above.
   const customerInput = document.getElementById('customer-name');
   const queueStatus = document.getElementById('offline-queue-status');
   const syncButton = document.getElementById('sync-pending-sales');
@@ -305,7 +373,10 @@
     showAppNotification('success', `Transaksi ${receipt.kode || receipt.id || ''} berhasil disimpan.`.trim());
     receiptButton.hidden = false;
     receiptButton.onclick = () => window.kirimStrukWhatsApp(payload);
-    cart.clear(); renderCart();
+    cart.clear();
+    paidInput.value = '';
+    paymentStatusInput.value = 'lunas';
+    renderCart();
   };
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -344,6 +415,15 @@
     }
   });
   syncButton.addEventListener('click', flushQueue);
+  paidInput.addEventListener('input', updateCashierSummary);
+  paymentStatusInput.addEventListener('change', updateCashierSummary);
+  document.querySelectorAll('.quick-payment').forEach(button => {
+    button.addEventListener('click', () => {
+      const amount = button.dataset.payment === 'exact' ? calculateCartTotal() : Number(button.dataset.payment);
+      paidInput.value = amount ? String(amount) : '';
+      paidInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
   window.addEventListener('online', flushQueue);
   navigator.serviceWorker?.addEventListener('message', event => {
     if (event.data?.type === 'SYNC_PENDING_SALES') flushQueue();

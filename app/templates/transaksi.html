@@ -50,6 +50,22 @@
           </table>
         </div>
 
+        <section class="cashier-summary" id="cashier-summary" aria-live="polite">
+          <div class="cashier-summary-heading"><strong>Ringkasan Kasir</strong><small>Hitung otomatis</small></div>
+          <div class="cashier-summary-row"><span>Total Barang / Unit</span><strong id="summary-item-count">0 item (0 unit)</strong></div>
+          <div class="cashier-summary-row total-row"><span>Total Belanja</span><strong id="summary-total">Rp 0</strong></div>
+          <div class="cashier-payment-row">
+            <span>Uang Diterima / Bayar</span><strong id="summary-paid">Rp 0</strong>
+          </div>
+          <div class="quick-payment-buttons" aria-label="Nominal pembayaran cepat">
+            <button type="button" class="quick-payment" data-payment="exact">Uang Pas</button>
+            <button type="button" class="quick-payment" data-payment="20000">Rp 20.000</button>
+            <button type="button" class="quick-payment" data-payment="50000">Rp 50.000</button>
+            <button type="button" class="quick-payment" data-payment="100000">Rp 100.000</button>
+          </div>
+          <div class="cashier-change" id="summary-change" data-state="empty">Kembalian: <strong id="summary-change-value">Rp 0</strong></div>
+        </section>
+
         <div class="checkout-fields" id="receipt-controls">
           <label class="checkout-field" for="buyer-wa">
             <span class="checkout-label">Nomor WhatsApp Pembeli (Opsional) <small class="checkout-badge">Struk Digital</small></span>
