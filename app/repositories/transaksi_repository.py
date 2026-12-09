@@ -21,7 +21,8 @@ class InsufficientStock(Exception):
 
 
 def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_header=False,
-                      user_id=None, status_bayar='lunas', nama_pelanggan=None):
+                      user_id=None, status_bayar='lunas', nama_pelanggan=None,
+                      nominal_bayar=0, sisa_piutang=0):
     """Reserve every line atomically, then persist one header and its details."""
     quantities = defaultdict(int)
     for line in lines:
@@ -65,7 +66,8 @@ def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_he
             )
 
         header = TransaksiHeader(tanggal=sold_on, client_key=client_key,
-                                 status_bayar=status_bayar, nama_pelanggan=nama_pelanggan)
+                                 status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
+                                 nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang)
         db.session.add(header)
         db.session.flush()
         db.session.add_all([
@@ -98,11 +100,13 @@ def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_he
 
 
 def record_sale(item_id, quantity, sold_on, *, commit=True, client_key=None,
-                return_header=False, user_id=None, status_bayar='lunas', nama_pelanggan=None):
+                return_header=False, user_id=None, status_bayar='lunas', nama_pelanggan=None,
+                nominal_bayar=0, sisa_piutang=0):
     remaining = record_sale_batch(
         [{'barang_id': item_id, 'jumlah_terjual': quantity}], sold_on,
         client_key=client_key, commit=commit, return_header=return_header, user_id=user_id,
         status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
+        nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang,
     )
     if return_header:
         remaining, header_id = remaining

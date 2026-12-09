@@ -25,6 +25,7 @@
   let activeIndex = -1;
   let requestNumber = 0;
   let debounceTimer;
+  let autoKasbon = false;
 
   const formatRupiah = value => `Rp ${Math.max(0, Number(value) || 0).toLocaleString('id-ID')}`;
 
@@ -40,8 +41,23 @@
     summaryItemCount.textContent = `${itemCount} item (${unitCount} unit)`;
     summaryTotal.textContent = formatRupiah(total);
     summaryPaid.textContent = formatRupiah(paid);
+    const underpaid = paid > 0 && paid < total;
+    const lunasOption = paymentStatusInput?.querySelector('option[value="lunas"]');
+    const transferOption = paymentStatusInput?.querySelector('option[value="transfer_qris"]');
+    if (lunasOption) lunasOption.disabled = underpaid;
+    if (transferOption) transferOption.disabled = underpaid;
+    if (underpaid) {
+      if (paymentStatusInput.value !== 'kasbon') autoKasbon = true;
+      paymentStatusInput.value = 'kasbon';
+    } else if (autoKasbon && (paid === 0 || paid >= total)) {
+      paymentStatusInput.value = 'lunas';
+      autoKasbon = false;
+    }
     summaryChange.dataset.state = 'empty';
-    if (paymentStatusInput?.value === 'kasbon' && total > 0) {
+    if (underpaid) {
+      summaryChange.dataset.state = 'short';
+      summaryChangeValue.textContent = `Nominal kurang dari total belanja — status otomatis dialihkan ke Kasbon (Sisa Piutang: ${formatRupiah(total - paid)})`;
+    } else if (paymentStatusInput?.value === 'kasbon' && total > 0) {
       summaryChange.dataset.state = 'debt';
       summaryChangeValue.textContent = `Dicatat sebagai Kasbon (Piutang): ${formatRupiah(total)}`;
     } else if (paymentStatusInput?.value === 'lunas' && paid > 0 && paid < total) {
@@ -385,7 +401,13 @@
     if (paymentStatusInput.value === 'kasbon' && !customerInput.value.trim()) {
       customerInput.setCustomValidity('Nama pelanggan wajib diisi untuk kasbon.');
       customerInput.reportValidity();
-      showAppNotification('error', 'Nama pelanggan wajib diisi untuk transaksi kasbon.');
+      const nominal = Number(paidInput.value || 0);
+      const total = calculateCartTotal();
+      if (nominal > 0 && nominal < total) {
+        showAppNotification('warning', 'Nominal kurang dari total belanja. Status otomatis menjadi Kasbon, silakan isi Nama Pelanggan.');
+      } else {
+        showAppNotification('error', 'Nama pelanggan wajib diisi untuk transaksi kasbon.');
+      }
       return;
     }
     customerInput.setCustomValidity('');
@@ -395,7 +417,8 @@
     const pending = { client_key: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       items: [...cart.values()].map(line => ({ barang_id: line.barang_id, jumlah_terjual: line.jumlah_terjual })),
       tanggal: form.querySelector('[name="tanggal"]').value, nomor_wa: waInput.value.trim(), bayar: paidInput.value || '',
-      status_bayar: paymentStatusInput.value, nama_pelanggan: customerInput.value.trim() };
+      status_bayar: paymentStatusInput.value, nama_pelanggan: customerInput.value.trim(),
+      nominal_bayar: paidInput.value || '', bayar: paidInput.value || '' };
     try {
       const receipt = await saveTransaction(pending);
       showReceipt(receipt, pending);

@@ -1,15 +1,46 @@
 import hashlib
 import json
+from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy import select
 
 from app import db
 from app.repositories import transaksi_repository
-from app.models import IdempotencyRecord
+from app.models import Barang, IdempotencyRecord
 
 
 class IdempotencyConflict(Exception):
     """An idempotency key is active or was reused for a different request."""
+
+
+def validate_payment(total_belanja, nominal_bayar=Decimal('0'), status_bayar='lunas',
+                     nama_pelanggan=None):
+    """Validate payment semantics shared by API, UI, and service callers."""
+    total = Decimal(str(total_belanja)).quantize(Decimal('0.01'))
+    nominal = Decimal(str(nominal_bayar or 0)).quantize(Decimal('0.01'))
+    if nominal < 0:
+        raise ValueError('nominal_bayar harus berupa angka non-negatif.')
+    if status_bayar == 'transfer':
+        status_bayar = 'transfer_qris'
+    if status_bayar not in {'lunas', 'transfer_qris', 'kasbon'}:
+        raise ValueError('status_bayar harus lunas, transfer_qris, atau kasbon.')
+    if nominal > 0 and nominal < total and status_bayar != 'kasbon':
+        raise ValueError('Transaksi dengan nominal bayar kurang dari total belanja tidak dapat berstatus Lunas.')
+    if status_bayar == 'kasbon' and not (isinstance(nama_pelanggan, str) and nama_pelanggan.strip()):
+        raise ValueError('Nama pelanggan wajib diisi untuk transaksi kasbon.')
+    outstanding = max(total - nominal, Decimal('0.00')) if status_bayar == 'kasbon' else Decimal('0.00')
+    return nominal, outstanding
+
+
+def _total_for_lines(lines):
+    quantities = {}
+    for line in lines:
+        quantities[line['barang_id']] = quantities.get(line['barang_id'], 0) + line['jumlah_terjual']
+    items = db.session.scalars(select(Barang).where(Barang.id.in_(quantities))).all()
+    by_id = {item.id: item for item in items}
+    return sum((Decimal(str(by_id[item_id].harga)) * quantity
+                for item_id, quantity in quantities.items() if item_id in by_id), Decimal('0.00'))
 
 
 def _existing_idempotency_result(key, endpoint, request_hash):
@@ -65,6 +96,14 @@ def execute_idempotent_transaction(key, endpoint, payload, operation):
 
 
 def record_sale(item_id, quantity, sold_on, **kwargs):
+    nominal_bayar = kwargs.pop('nominal_bayar', Decimal('0'))
+    status_bayar = kwargs.get('status_bayar', 'lunas')
+    nama_pelanggan = kwargs.get('nama_pelanggan')
+    nominal_bayar, sisa_piutang = validate_payment(
+        _total_for_lines([{'barang_id': item_id, 'jumlah_terjual': quantity}]),
+        nominal_bayar, status_bayar, nama_pelanggan,
+    )
+    kwargs.update(nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang)
     try:
         return transaksi_repository.record_sale(item_id, quantity, sold_on, **kwargs)
     except SQLAlchemyError:
@@ -73,6 +112,13 @@ def record_sale(item_id, quantity, sold_on, **kwargs):
 
 
 def record_sale_batch(lines, sold_on, client_key=None, **kwargs):
+    nominal_bayar = kwargs.pop('nominal_bayar', Decimal('0'))
+    status_bayar = kwargs.get('status_bayar', 'lunas')
+    nama_pelanggan = kwargs.get('nama_pelanggan')
+    nominal_bayar, sisa_piutang = validate_payment(
+        _total_for_lines(lines), nominal_bayar, status_bayar, nama_pelanggan,
+    )
+    kwargs.update(nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang)
     try:
         return transaksi_repository.record_sale_batch(lines, sold_on, client_key=client_key, **kwargs)
     except SQLAlchemyError:

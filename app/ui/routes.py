@@ -21,7 +21,7 @@ from app import db
 from app.audit import record_audit
 from app.business_time import business_today
 from app.repositories.transaksi_repository import InsufficientStock, ItemNotFound
-from app.schemas import integer, new_item, pagination_args, parse_date, payment_args, report_args
+from app.schemas import integer, new_item, pagination_args, parse_date, payment_args, payment_amount, report_args
 from app.services import barang_service, belanja_service, rekap_service, transaksi_service
 from app.services import pengguna_service, biaya_service
 from app.repositories.pengguna_repository import LastActiveAdminError, get_by_id
@@ -427,9 +427,11 @@ def transaksi():
                 if sold_on > business_today():
                     raise ValueError('tanggal tidak boleh berada di masa depan.')
                 status_bayar, nama_pelanggan = payment_args(request.form)
+                nominal_bayar = payment_amount(request.form)
                 remaining = transaksi_service.record_sale_batch(
                     lines, sold_on, user_id=g.current_user.id,
                     status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
+                    nominal_bayar=nominal_bayar,
                 )
                 flash(
                     f"Transaksi berhasil untuk {len(remaining)} jenis barang.",
@@ -447,9 +449,11 @@ def transaksi():
             if sold_on > business_today():
                 raise ValueError('tanggal tidak boleh berada di masa depan.')
             status_bayar, nama_pelanggan = payment_args(request.form)
+            nominal_bayar = payment_amount(request.form)
             remaining = transaksi_service.record_sale(
                 item_id, quantity, sold_on, user_id=g.current_user.id,
                 status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
+                nominal_bayar=nominal_bayar,
             )
             flash(f'Transaksi berhasil. Stok tersisa {remaining}.', 'success')
             return redirect(url_for('ui.transaksi'))
@@ -490,6 +494,7 @@ def simpan_transaksi_json():
         if sold_on > business_today():
             raise ValueError('Tanggal tidak boleh berada di masa depan.')
         status_bayar, nama_pelanggan = payment_args(data)
+        nominal_bayar = payment_amount(data)
         client_key = data.get('client_key')
         if not isinstance(client_key, str) or not 1 <= len(client_key) <= 64:
             raise ValueError('Kunci transaksi client_key tidak valid.')
@@ -498,7 +503,7 @@ def simpan_transaksi_json():
             _, transaction_id = transaksi_service.record_sale_batch(
                 parsed, sold_on, client_key=client_key, commit=False, return_header=True,
                 user_id=g.current_user.id, status_bayar=status_bayar,
-                nama_pelanggan=nama_pelanggan,
+                nama_pelanggan=nama_pelanggan, nominal_bayar=nominal_bayar,
             )
             header = db.session.get(TransaksiHeader, transaction_id)
             receipt = {
@@ -508,12 +513,14 @@ def simpan_transaksi_json():
                 'total': str(sum(d.harga_satuan * d.jumlah_terjual for d in header.detail)),
                 'status_bayar': header.status_bayar,
                 'nama_pelanggan': header.nama_pelanggan,
+                'nominal_bayar': str(header.nominal_bayar),
+                'sisa_piutang': str(header.sisa_piutang),
             }
             return receipt, transaction_id
         receipt, status = transaksi_service.execute_idempotent_transaction(
             client_key, 'POST /transaksi/simpan',
             {'items': parsed, 'tanggal': sold_on.isoformat(), 'status_bayar': status_bayar,
-             'nama_pelanggan': nama_pelanggan}, operation,
+             'nama_pelanggan': nama_pelanggan, 'nominal_bayar': str(nominal_bayar)}, operation,
         )
         return jsonify(receipt), status
     except transaksi_service.IdempotencyConflict as exc:

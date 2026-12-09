@@ -86,6 +86,22 @@ def payment_args(data):
     return status, customer or None
 
 
+def payment_amount(data):
+    """Read the payment amount while accepting the legacy ``bayar`` field."""
+    raw = data.get('nominal_bayar', data.get('bayar', ''))
+    if raw in (None, ''):
+        return Decimal('0')
+    if isinstance(raw, bool):
+        raise ValueError('nominal_bayar harus berupa angka non-negatif.')
+    try:
+        amount = Decimal(str(raw))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError('nominal_bayar harus berupa angka non-negatif.') from exc
+    if not amount.is_finite() or amount < 0:
+        raise ValueError('nominal_bayar harus berupa angka non-negatif.')
+    return amount.quantize(Decimal('0.01'))
+
+
 def pagination_args(args):
     try:
         page = integer(int(args.get('page', '1')), 'page', minimum=1)

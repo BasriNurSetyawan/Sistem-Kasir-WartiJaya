@@ -31,6 +31,8 @@ class Transaksi(db.Model):
     tanggal = db.Column(db.Date, nullable=False, default=business_today)
     status_bayar = db.Column(db.String(20), nullable=False, default='lunas', server_default='lunas')
     nama_pelanggan = db.Column(db.String(100), nullable=True)
+    nominal_bayar = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    sisa_piutang = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
     __table_args__ = (
         db.CheckConstraint('jumlah_terjual > 0', name='ck_transaksi_jumlah_positive'),
         db.CheckConstraint('harga_satuan >= 0', name='ck_transaksi_harga_nonnegative'),
@@ -50,6 +52,8 @@ class TransaksiHeader(db.Model):
     client_key = db.Column(db.String(64), nullable=True, unique=True)
     status_bayar = db.Column(db.String(20), nullable=False, default='lunas', server_default='lunas')
     nama_pelanggan = db.Column(db.String(100), nullable=True)
+    nominal_bayar = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    sisa_piutang = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
     detail = db.relationship(
         'DetailTransaksi', back_populates='transaksi', cascade='all, delete-orphan',
         lazy=True,

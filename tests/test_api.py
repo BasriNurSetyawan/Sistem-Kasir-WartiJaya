@@ -7,7 +7,7 @@ from pathlib import Path
 from app import create_app, db
 from app.business_time import business_today
 from app.models import (
-    AIChatMessage, Barang, DetailBelanja, DetailTransaksi, Pengguna, RekapBelanja,
+    AIChatMessage, AuditLog, Barang, DetailBelanja, DetailTransaksi, Pengguna, RekapBelanja,
     Transaksi, TransaksiHeader,
 )
 from app.services.peramalan_penjualan import peramalkan_ses, proyeksikan_permintaan
@@ -444,6 +444,48 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(report.status_code, 200, report.json)
         self.assertEqual(report.json['total_transaksi'], 1)
         self.assertEqual(report.json['jumlah_terjual'], 3)
+
+    def test_underpaid_sale_cannot_force_lunas_status(self):
+        item_id = self.create_item(stock=5, price=100, name='Barang Kurang Bayar')
+        response = self.client.post('/api/transaksi/cart', headers=self.headers, json={
+            'items': [{'barang_id': item_id, 'jumlah_terjual': 2}],
+            'nominal_bayar': '100', 'status_bayar': 'lunas',
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json['error'],
+            'Transaksi dengan nominal bayar kurang dari total belanja tidak dapat berstatus Lunas.',
+        )
+        with self.app.app_context():
+            self.assertEqual(TransaksiHeader.query.count(), 0)
+
+    def test_underpaid_kasbon_records_down_payment_receivable_and_audit(self):
+        item_id = self.create_item(stock=5, price=100, name='Barang Kasbon')
+        response = self.client.post('/api/transaksi/cart', headers=self.headers, json={
+            'items': [{'barang_id': item_id, 'jumlah_terjual': 2}],
+            'nominal_bayar': '100', 'status_bayar': 'kasbon', 'nama_pelanggan': 'Budi',
+        })
+        self.assertEqual(response.status_code, 201, response.json)
+        with self.app.app_context():
+            header = TransaksiHeader.query.one()
+            self.assertEqual(header.status_bayar, 'kasbon')
+            self.assertEqual(header.nominal_bayar, Decimal('100.00'))
+            self.assertEqual(header.sisa_piutang, Decimal('100.00'))
+            self.assertTrue(AuditLog.query.filter_by(
+                operasi='transaksi_dibuat', entitas='transaksi_header', entitas_id=header.id,
+            ).first())
+
+    def test_transaction_page_contains_automatic_kasbon_validation_logic(self):
+        self.create_item(stock=2, price=100, name='Barang Validasi')
+        self.login_ui('admin-test', 'Admin-test-password-123!')
+        page = self.client.get('/transaksi')
+        script = self.client.get('/static/transaksi.js')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'id="payment-status"', page.data)
+        self.assertIn(b'id="customer-name"', page.data)
+        self.assertIn(b"paymentStatusInput.value = 'kasbon'", script.data)
+        self.assertIn(b'Nominal kurang dari total belanja', script.data)
+        self.assertIn(b'option[value="lunas"]', script.data)
 
     def test_restock_forecast_uses_daily_history_and_current_stock(self):
         item_id = self.create_item(stock=50, name='Beras')
