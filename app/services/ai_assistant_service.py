@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import logging
 
+from sqlalchemy import func
+
 from app import db
 from app.audit import record_audit
 from app.business_time import business_today
@@ -20,7 +22,6 @@ logger = logging.getLogger(__name__)
 
 def estimate_lifetime_profit(all_items=None):
     """Estimate historical gross profit from current purchase prices, or purchase ledgers."""
-    from sqlalchemy import func
     from app.models import DetailBelanja, DetailTransaksi, RekapBelanja, Transaksi
     from app.services.biaya_service import total_costs
 
@@ -71,9 +72,9 @@ def get_live_store_context():
     from app.services.biaya_service import total_costs
     month_start = today.replace(day=1)
     monthly_cost = total_costs(month_start, today)
-    receivable = db.session.query(DetailTransaksi.jumlah_terjual * DetailTransaksi.harga_satuan).join(
-        TransaksiHeader, DetailTransaksi.transaksi_id == TransaksiHeader.id
-    ).filter(TransaksiHeader.status_bayar == 'kasbon').scalar() or 0
+    receivable = db.session.query(func.coalesce(func.sum(TransaksiHeader.sisa_piutang), 0)).filter(
+        TransaksiHeader.status_bayar == 'kasbon'
+    ).scalar()
     expiry = [item for item in all_items if item.tanggal_kedaluwarsa and
               (item.tanggal_kedaluwarsa - today).days <= 30]
     highest_margin = sorted(all_items, key=lambda item: (item.harga or 0) - (item.harga_beli or 0), reverse=True)[:5]

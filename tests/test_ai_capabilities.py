@@ -234,6 +234,24 @@ class LocalNLUServiceAndAiTestCase(unittest.TestCase):
         messages = hist_resp.json['messages']
         self.assertGreaterEqual(len(messages), 2)  # 1 user + 1 assistant
 
+    def test_multi_kasbon_context_and_copilot_chat_sum_receivables(self):
+        amounts = [Decimal('12500.00'), Decimal('23750.00'), Decimal('41000.00')]
+        with self.app.app_context():
+            db.session.add_all([
+                TransaksiHeader(status_bayar='kasbon', sisa_piutang=amount)
+                for amount in amounts
+            ])
+            db.session.commit()
+
+            context = ai_assistant_service.get_live_store_context()
+            self.assertEqual(context['total_piutang_kasbon'], '77250.00')
+
+        response = self.client.post('/api/ai/chat', headers=self.headers, json={
+            'message': 'data kasbon',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('77250.00', response.json['reply'])
+
     def test_ai_chat_new_session_separates_history_without_deleting_old_messages(self):
         first = self.client.post('/api/ai/chat/new', headers=self.headers)
         self.assertEqual(first.status_code, 201)
