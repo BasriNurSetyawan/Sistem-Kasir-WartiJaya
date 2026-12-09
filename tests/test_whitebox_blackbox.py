@@ -1,3 +1,4 @@
+import hashlib
 import re
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ from algorithm.retail_optimizer import calculate_restock_priority
 from algorithm.ses import peramalkan_ses, proyeksikan_permintaan
 from app import create_app, db
 from app.importers.rekap_belanja_xlsx import read_workbook
-from app.models import Barang, DetailTransaksi, Pengguna, RekapBelanja, TransaksiHeader
+from app.models import ApiToken, Barang, DetailTransaksi, Pengguna, RekapBelanja, TransaksiHeader
 from app.services.impor_belanja_service import import_workbook
 from werkzeug.security import generate_password_hash
 
@@ -120,9 +121,15 @@ class BlackBoxRegressionTestCase(unittest.TestCase):
         })
         with self.app.app_context():
             db.create_all()
-            db.session.add(Pengguna(
+            admin = Pengguna(
                 username='admin', password_hash=generate_password_hash('Admin-password-123!'),
                 role='admin',
+            )
+            db.session.add(admin)
+            db.session.flush()
+            db.session.add(ApiToken(
+                token_hash=hashlib.sha256(('w' * 40).encode()).hexdigest(),
+                user_id=admin.id, role='admin', scopes='read,write',
             ))
             db.session.commit()
         self.client = self.app.test_client()

@@ -1,5 +1,6 @@
 import unittest
 import re
+import hashlib
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 from app import create_app, db
 from app.business_time import business_today
 from app.models import (
-    AIChatMessage, AuditLog, Barang, DetailBelanja, DetailTransaksi, Pengguna, RekapBelanja,
+    AIChatMessage, ApiToken, AuditLog, Barang, DetailBelanja, DetailTransaksi, Pengguna, RekapBelanja,
     Transaksi, TransaksiHeader,
 )
 from app.services.peramalan_penjualan import peramalkan_ses, proyeksikan_permintaan
@@ -38,6 +39,10 @@ class ApiTestCase(unittest.TestCase):
                 Pengguna(username='admin-test', password_hash=generate_password_hash('Admin-test-password-123!'), role='admin'),
                 Pengguna(username='cashier-test', password_hash=generate_password_hash('Cashier-test-password-123!'), role='kasir'),
             ])
+            db.session.commit()
+            admin_id = Pengguna.query.filter_by(username='admin-test').one().id
+            db.session.add(ApiToken(token_hash=hashlib.sha256(('t' * 40).encode()).hexdigest(),
+                                    user_id=admin_id, role='admin', scopes='read,write'))
             db.session.commit()
         self.client = self.app.test_client()
         self.headers = {'Authorization': f'Bearer {"t" * 40}'}

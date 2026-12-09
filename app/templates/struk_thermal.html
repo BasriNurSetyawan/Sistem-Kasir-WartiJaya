@@ -40,6 +40,8 @@
       <div class="amount"><span>{{ line.qty }} x Rp {{ '%.2f'|format(line.harga) }}</span><span>Rp {{ '%.2f'|format(line.subtotal) }}</span></div>
     {% endfor %}
     <div class="rule"></div>
+    <div class="amount"><span>Subtotal</span><span>Rp {{ '%.2f'|format(subtotal) }}</span></div>
+    {% if discount > 0 %}<div class="amount"><span>Diskon</span><span>- Rp {{ '%.2f'|format(discount) }}</span></div>{% endif %}
     <div class="amount total"><span>Total</span><span>Rp {{ '%.2f'|format(total) }}</span></div>
     <div class="amount"><span>Uang dibayar</span><span>Rp {{ '%.2f'|format(paid) }}</span></div>
     {% if header.status_bayar == 'kasbon' %}

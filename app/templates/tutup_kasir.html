@@ -1,0 +1,8 @@
+{% extends 'base.html' %}
+{% block title %}Tutup Kasir{% endblock %}
+{% block content %}
+<div class="page-heading"><div><span class="eyebrow">REKONSILIASI HARIAN</span><h1>Tutup Kasir Harian</h1><p>Bandingkan kas sistem dengan uang fisik pada laci.</p></div></div>
+<section class="panel narrow-panel"><div class="panel-heading"><div><h2>Rekonsiliasi kas</h2><p>Kas sistem = modal awal + penerimaan tunai − arus kas keluar dan refund.</p></div></div>
+<form method="post" class="form-stack"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Tanggal<input type="date" name="tanggal" value="{{ day.isoformat() }}" required></label><label>Modal awal laci (Rp)<input type="number" name="modal_awal" min="0" step="0.01" value="{{ closing.modal_awal if closing else opening }}" required></label><p class="cashier-summary-row">Uang tunai sistem: <b>Rp {{ '%.2f'|format(expected) }}</b></p><label>Uang fisik laci (Rp)<input type="number" name="uang_fisik_laci" min="0" step="0.01" value="{{ closing.uang_fisik_laci if closing else '' }}" required></label><label>Catatan<input name="catatan" maxlength="500" value="{{ closing.catatan if closing else '' }}"></label><button class="button primary" type="submit">Simpan Tutup Kasir</button></form>
+{% if closing %}<p class="status-pill {{ 'warning' if closing.selisih != 0 else '' }}">Selisih: Rp {{ '%.2f'|format(closing.selisih) }}</p>{% endif %}</section>
+{% endblock %}

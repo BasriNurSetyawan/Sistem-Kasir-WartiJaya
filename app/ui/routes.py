@@ -27,6 +27,8 @@ from app.services import barang_service, belanja_service, rekap_service, transak
 from app.services import pengguna_service, biaya_service
 from app.repositories.pengguna_repository import LastActiveAdminError, get_by_id
 from app.services.prediksi_service import restock_plan
+from app.services.kasir_service import close_day, expected_cash_for_day
+from app.services.katalog_import_service import import_catalog
 from app.services import ai_assistant_service, ai_provider_service
 from app.services.ai_provider_service import AIProviderError
 from app.ui import ui_bp
@@ -208,6 +210,25 @@ def barang():
     return render_template('barang.html', results=results)
 
 
+@ui_bp.post('/barang/import')
+@admin_required
+def impor_katalog_barang():
+    upload = request.files.get('catalog_file')
+    if upload is None or not upload.filename:
+        flash('Pilih file katalog .csv atau .xlsx.', 'error')
+    else:
+        try:
+            result = import_catalog(upload.read(), upload.filename, g.current_user.id)
+            flash(f"Impor selesai: {result['created']} barang baru, {result['updated']} diperbarui.", 'success')
+        except (ValueError, TypeError, InvalidOperation) as exc:
+            flash(str(exc), 'error')
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception('Impor katalog gagal')
+            flash('Impor katalog gagal disimpan.', 'error')
+    return redirect(url_for('ui.barang'))
+
+
 @ui_bp.post('/barang/<int:item_id>/stok-opname')
 @admin_required
 def stok_opname(item_id):
@@ -292,6 +313,35 @@ def pengguna():
     if request.method == 'POST':
         if g.current_user.role != 'admin':
             abort(403)
+        if request.form.get('action') == 'pelanggan':
+            from app.models import Pelanggan
+            name = ' '.join(request.form.get('nama', '').split())
+            try:
+                limit = Decimal(request.form.get('limit_kasbon', '0') or '0')
+                if not name or len(name) > 100 or not limit.is_finite() or limit < 0:
+                    raise ValueError('Nama pelanggan dan limit kasbon harus valid.')
+                customer_id = request.form.get('pelanggan_id')
+                customer = db.session.get(Pelanggan, int(customer_id)) if customer_id else None
+                if customer is None:
+                    customer = db.session.scalar(db.select(Pelanggan).where(
+                        db.func.lower(Pelanggan.nama) == name.casefold()).limit(1))
+                if customer is None:
+                    customer = Pelanggan(nama=name)
+                    db.session.add(customer)
+                customer.nama = name
+                customer.telepon = request.form.get('telepon', '').strip() or None
+                customer.alamat = request.form.get('alamat', '').strip() or None
+                customer.limit_kasbon = limit
+                db.session.flush()
+                record_audit('profil_pelanggan_diperbarui', 'pelanggan', customer.id,
+                             user_id=g.current_user.id,
+                             detail={'nama': name, 'limit_kasbon': str(limit)})
+                db.session.commit()
+                flash('Profil pelanggan tersimpan.', 'success')
+            except (ValueError, TypeError, InvalidOperation) as exc:
+                db.session.rollback()
+                flash(str(exc), 'error')
+            return redirect(url_for('ui.pengguna'))
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         role = request.form.get('role', '')
@@ -312,10 +362,13 @@ def pengguna():
                 flash('Username sudah digunakan atau akun gagal disimpan.', 'error')
     users = []
     audit_logs = []
+    customers = []
     if g.current_user.role == 'admin':
         try:
             users = pengguna_service.list_users()
             audit_logs = pengguna_service.latest_audit_logs(50)
+            from app.models import Pelanggan
+            customers = db.session.scalars(db.select(Pelanggan).order_by(Pelanggan.nama)).all()
         except SQLAlchemyError:
             current_app.logger.exception('Gagal memuat pengguna/audit log')
     storage = {'available': False, 'size_bytes': 0, 'size_label': 'N/A', 'limit_label': '512 MB'}
@@ -325,7 +378,8 @@ def pengguna():
             size = os.path.getsize(db_path)
             storage.update(available=True, size_bytes=size,
                            size_label=f'{size / (1024 * 1024):.2f} MB')
-    return render_template('pengguna.html', users=users, storage=storage, audit_logs=audit_logs)
+    return render_template('pengguna.html', users=users, storage=storage,
+                           audit_logs=audit_logs, customers=customers)
 
 
 @ui_bp.post('/pengguna/password')
@@ -415,6 +469,63 @@ def admin_backup():
         if raw_source is not None:
             raw_source.close()
     return send_file(destination, mimetype='application/vnd.sqlite3', as_attachment=True, download_name=filename)
+
+
+@ui_bp.post('/admin/restore')
+@admin_required
+def admin_restore():
+    upload = request.files.get('database_file')
+    if db.engine.dialect.name != 'sqlite' or upload is None or not upload.filename.lower().endswith('.db'):
+        flash('Pilih file SQLite .db yang valid.', 'error')
+        return redirect(url_for('ui.pengguna'))
+    db_path = db.engine.url.database
+    if not db_path or db_path == ':memory:':
+        flash('Restore file hanya tersedia untuk database SQLite berbasis file.', 'error')
+        return redirect(url_for('ui.pengguna'))
+    db_path = os.path.abspath(db_path)
+    restore_dir = current_app.config.get('BACKUP_DIRECTORY', os.path.join(current_app.instance_path, 'backups'))
+    os.makedirs(restore_dir, exist_ok=True)
+    fd, staged_path = tempfile.mkstemp(prefix='.restore-', suffix='.db', dir=restore_dir)
+    os.close(fd)
+    root, extension = os.path.splitext(db_path)
+    backup_path = (root if extension.lower() == '.db' else db_path) + '.db.pre_restore'
+    try:
+        upload.save(staged_path)
+        with open(staged_path, 'rb') as source_file:
+            if source_file.read(16) != b'SQLite format 3\x00':
+                raise ValueError('Header file bukan database SQLite yang valid.')
+        candidate = sqlite3.connect(staged_path)
+        try:
+            check = candidate.execute('PRAGMA integrity_check').fetchone()
+            tables = {row[0] for row in candidate.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()}
+            required = {'barang', 'transaksi_header', 'detail_transaksi', 'pengguna'}
+            if not check or check[0] != 'ok' or not required.issubset(tables):
+                raise ValueError('Database tidak lolos pemeriksaan integritas atau skema wajib tidak lengkap.')
+        finally:
+            candidate.close()
+        source_connection = db.engine.raw_connection()
+        backup_connection = sqlite3.connect(backup_path)
+        try:
+            source_connection.driver_connection.backup(backup_connection)
+        finally:
+            backup_connection.close()
+            source_connection.close()
+        db.session.remove()
+        db.engine.dispose()
+        os.replace(staged_path, db_path)
+        record_audit('database_direstore', 'database', os.path.basename(db_path),
+                     user_id=g.current_user.id, detail={'backup_sebelum_restore': backup_path})
+        db.session.commit()
+        flash(f'Database dipulihkan. Backup sebelum restore: {os.path.basename(backup_path)}.', 'success')
+    except (OSError, sqlite3.Error, ValueError):
+        db.session.rollback()
+        if os.path.exists(staged_path):
+            os.unlink(staged_path)
+        current_app.logger.exception('Restore database gagal; file kandidat tidak diterapkan')
+        flash('Restore gagal. Database aktif dipertahankan jika validasi file gagal.', 'error')
+    return redirect(url_for('ui.pengguna'))
 
 
 @ui_bp.get('/admin/rekap.csv')
@@ -508,6 +619,7 @@ def transaksi():
                     lines.append({
                         'barang_id': integer(line.get('barang_id'), 'barang_id', minimum=1),
                         'jumlah_terjual': integer(line.get('jumlah_terjual'), 'jumlah_terjual', minimum=1),
+                        'satuan': line.get('satuan', 'eceran'),
                     })
                 sold_on = parse_date(
                     request.form['tanggal'], 'tanggal'
@@ -516,10 +628,14 @@ def transaksi():
                     raise ValueError('tanggal tidak boleh berada di masa depan.')
                 status_bayar, nama_pelanggan = payment_args(request.form)
                 nominal_bayar = payment_amount(request.form)
+                diskon = Decimal(request.form.get('diskon_rp', '0') or '0')
+                if not diskon.is_finite() or diskon < 0:
+                    raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
                 remaining = transaksi_service.record_sale_batch(
                     lines, sold_on, user_id=g.current_user.id,
                     status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
                     nominal_bayar=nominal_bayar,
+                    diskon=diskon,
                 )
                 flash(
                     f"Transaksi berhasil untuk {len(remaining)} jenis barang.",
@@ -538,14 +654,18 @@ def transaksi():
                 raise ValueError('tanggal tidak boleh berada di masa depan.')
             status_bayar, nama_pelanggan = payment_args(request.form)
             nominal_bayar = payment_amount(request.form)
+            diskon = Decimal(request.form.get('diskon_rp', '0') or '0')
+            if not diskon.is_finite() or diskon < 0:
+                raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
             remaining = transaksi_service.record_sale(
                 item_id, quantity, sold_on, user_id=g.current_user.id,
                 status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
                 nominal_bayar=nominal_bayar,
+                diskon=diskon,
             )
             flash(f'Transaksi berhasil. Stok tersisa {remaining}.', 'success')
             return redirect(url_for('ui.transaksi'))
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, InvalidOperation) as exc:
             flash(str(exc) or 'Data transaksi tidak valid.', 'error')
         except ItemNotFound:
             flash('Barang tidak ditemukan.', 'error')
@@ -562,7 +682,10 @@ def transaksi():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat transaksi melalui UI')
         items_available, recent_sales = False, []
-    return render_template('transaksi.html', items_available=items_available, recent_sales=recent_sales)
+    from app.models import Pelanggan
+    customers = db.session.scalars(db.select(Pelanggan).order_by(Pelanggan.nama)).all()
+    return render_template('transaksi.html', items_available=items_available,
+                           recent_sales=recent_sales, customers=customers)
 
 
 @ui_bp.post('/transaksi/simpan')
@@ -575,6 +698,7 @@ def simpan_transaksi_json():
         parsed = [{
             'barang_id': integer(line.get('barang_id'), 'barang_id', minimum=1),
             'jumlah_terjual': integer(line.get('jumlah_terjual'), 'jumlah_terjual', minimum=1),
+            'satuan': line.get('satuan', 'eceran'),
         } for line in lines if isinstance(line, dict)]
         if len(parsed) != len(lines):
             raise ValueError('Baris keranjang tidak valid.')
@@ -583,6 +707,9 @@ def simpan_transaksi_json():
             raise ValueError('Tanggal tidak boleh berada di masa depan.')
         status_bayar, nama_pelanggan = payment_args(data)
         nominal_bayar = payment_amount(data)
+        diskon = Decimal(str(data.get('diskon_rp', 0) or 0))
+        if not diskon.is_finite() or diskon < 0:
+            raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
         client_key = data.get('client_key')
         if not isinstance(client_key, str) or not 1 <= len(client_key) <= 64:
             raise ValueError('Kunci transaksi client_key tidak valid.')
@@ -592,13 +719,16 @@ def simpan_transaksi_json():
                 parsed, sold_on, client_key=client_key, commit=False, return_header=True,
                 user_id=g.current_user.id, status_bayar=status_bayar,
                 nama_pelanggan=nama_pelanggan, nominal_bayar=nominal_bayar,
+                diskon=diskon,
             )
             header = db.session.get(TransaksiHeader, transaction_id)
             receipt = {
                 'id': header.id, 'kode': f'TRX-{header.id}', 'tanggal': header.dibuat_pada.isoformat(),
                 'items': [{'nama_barang': d.barang.nama_barang, 'jumlah_terjual': d.jumlah_terjual,
                            'subtotal': str(d.harga_satuan * d.jumlah_terjual)} for d in header.detail],
-                'total': str(sum(d.harga_satuan * d.jumlah_terjual for d in header.detail)),
+                'subtotal': str(sum(d.harga_satuan * d.jumlah_terjual for d in header.detail)),
+                'diskon': str(header.diskon),
+                'total': str(sum(d.harga_satuan * d.jumlah_terjual for d in header.detail) - header.diskon),
                 'status_bayar': header.status_bayar,
                 'nama_pelanggan': header.nama_pelanggan,
                 'nominal_bayar': str(header.nominal_bayar),
@@ -608,7 +738,8 @@ def simpan_transaksi_json():
         receipt, status = transaksi_service.execute_idempotent_transaction(
             client_key, 'POST /transaksi/simpan',
             {'items': parsed, 'tanggal': sold_on.isoformat(), 'status_bayar': status_bayar,
-             'nama_pelanggan': nama_pelanggan, 'nominal_bayar': str(nominal_bayar)}, operation,
+             'nama_pelanggan': nama_pelanggan, 'nominal_bayar': str(nominal_bayar),
+             'diskon_rp': str(diskon)}, operation,
         )
         return jsonify(receipt), status
     except transaksi_service.IdempotencyConflict as exc:
@@ -660,9 +791,19 @@ def rekap():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat rekap melalui UI')
         report = None
-    receipts = transaksi_service.latest_receipts(50)
+    try:
+        receipt_page_raw = int(request.args.get('page', '1'))
+        if receipt_page_raw < 1: raise ValueError
+        receipts, receipt_total, receipt_pages, receipt_page = transaksi_service.search_receipts(
+            request.args.get('q', ''), receipt_page_raw, 25,
+        )
+    except ValueError:
+        flash('Nomor halaman rekap tidak valid.', 'error')
+        receipts, receipt_total, receipt_pages, receipt_page = transaksi_service.search_receipts('', 1, 25)
     return_items = barang_service.list_items(1, 500).items
-    return render_template('rekap.html', report=report, receipts=receipts, return_items=return_items)
+    return render_template('rekap.html', report=report, receipts=receipts, return_items=return_items,
+                           receipt_total=receipt_total, receipt_pages=receipt_pages,
+                           receipt_page=receipt_page, receipt_query=request.args.get('q', ''))
 
 
 @ui_bp.post('/rekap/transaksi/<int:header_id>/cicil')
@@ -686,6 +827,7 @@ def cicil_kasbon(header_id):
 
 
 @ui_bp.post('/rekap/transaksi/<int:header_id>/retur')
+@admin_required
 def retur_transaksi(header_id):
     try:
         def form_int(key, optional=False):
@@ -720,6 +862,25 @@ def retur_transaksi(header_id):
     return redirect(url_for('ui.rekap'))
 
 
+@ui_bp.post('/rekap/transaksi/<int:header_id>/void')
+@admin_required
+def void_transaksi(header_id):
+    try:
+        header = transaksi_service.void_receipt(
+            header_id, request.form.get('alasan', ''), user_id=g.current_user.id,
+        )
+    except ValueError as exc:
+        flash(str(exc), 'error')
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('Gagal membatalkan transaksi')
+        flash('Void transaksi gagal disimpan.', 'error')
+    else:
+        flash('Transaksi berhasil di-void.' if header else 'Transaksi tidak ditemukan.',
+              'success' if header else 'error')
+    return redirect(url_for('ui.rekap'))
+
+
 @ui_bp.get('/transaksi/<int:transaction_id>/struk')
 def cetak_struk(transaction_id):
     from sqlalchemy.orm import joinedload
@@ -736,11 +897,14 @@ def cetak_struk(transaction_id):
         'harga': Decimal(str(detail.harga_satuan)),
         'subtotal': Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual,
     } for detail in header.detail]
-    total = sum((line['subtotal'] for line in lines), Decimal('0.00'))
+    subtotal = sum((line['subtotal'] for line in lines), Decimal('0.00'))
+    discount = Decimal(str(header.diskon or 0))
+    total = max(Decimal('0.00'), subtotal - discount)
     paid = Decimal(str(header.nominal_bayar or 0))
     return render_template(
         'struk_thermal.html', header=header, lines=lines, total=total, paid=paid,
         change=max(paid - total, Decimal('0.00')),
+        subtotal=subtotal, discount=discount,
         balance=Decimal(str(header.sisa_piutang or 0)),
         auto_print=request.args.get('auto_print') == '1',
         paper='80mm' if request.args.get('width') == '80' else '58mm',
@@ -776,6 +940,7 @@ def belanja():
                     request.form.get('harga_beli_satuan', '0'),
                     item_id=int(item_value) if item_value else None,
                     user_id=g.current_user.id,
+                    kategori_arus_kas=request.form.get('kategori_arus_kas', 'Kulakan Barang'),
                 )
                 flash('Nota belanja tersimpan; stok dan harga modal barang tertaut telah disinkronkan.', 'success')
             else:
@@ -917,3 +1082,86 @@ def ui_ai_cross_sell():
     except SQLAlchemyError:
         current_app.logger.exception('Gagal memuat saran cross-sell UI')
         return jsonify({'error': 'Saran cross-sell gagal dimuat.'}), 500
+
+
+@ui_bp.route('/tutup-kasir', methods=['GET', 'POST'])
+@admin_required
+def tutup_kasir():
+    from app.models import TutupKasir
+    day = business_today()
+    if request.method == 'POST':
+        try:
+            day = parse_date(request.form.get('tanggal', day.isoformat()), 'tanggal')
+            opening = Decimal(request.form.get('modal_awal', '0') or '0')
+            drawer = Decimal(request.form.get('uang_fisik_laci', ''))
+            row = close_day(day, opening, drawer, request.form.get('catatan', ''),
+                            g.current_user.id)
+            flash(f'Tutup kasir tersimpan. Selisih Rp {row.selisih:.2f}.', 'success')
+            return redirect(url_for('ui.tutup_kasir', tanggal=day.isoformat()))
+        except (ValueError, TypeError, InvalidOperation) as exc:
+            flash(str(exc), 'error')
+    elif request.args.get('tanggal'):
+        try:
+            day = parse_date(request.args['tanggal'], 'tanggal')
+        except ValueError as exc:
+            flash(str(exc), 'error')
+    closing = db.session.query(TutupKasir).filter_by(tanggal=day).first()
+    opening = closing.modal_awal if closing else Decimal('0.00')
+    expected = closing.uang_tunai_sistem if closing else expected_cash_for_day(day, opening)
+    return render_template('tutup_kasir.html', day=day, closing=closing,
+                           opening=opening, expected=expected)
+
+
+@ui_bp.get('/admin/laba-rugi.xlsx')
+@admin_required
+def admin_export_profit_xlsx():
+    from openpyxl import Workbook
+    from sqlalchemy.orm import joinedload
+    from app.models import BiayaOperasional, RekapBelanja, ReturTransaksi, Transaksi, TransaksiHeader
+    end = parse_date(request.args['sampai'], 'sampai') if 'sampai' in request.args else business_today()
+    start = parse_date(request.args['dari'], 'dari') if 'dari' in request.args else end
+    start, end = report_args({'dari': start.isoformat(), 'sampai': end.isoformat()}, business_today(), 366)
+    headers = db.session.query(TransaksiHeader).options(joinedload(TransaksiHeader.detail)).filter(
+        TransaksiHeader.tanggal.between(start, end)).all()
+    gross = discounts = hpp = Decimal('0.00')
+    details = []
+    for header in headers:
+        raw = sum((Decimal(str(line.harga_satuan)) * line.jumlah_terjual for line in header.detail), Decimal('0'))
+        cost = sum((Decimal(str(line.harga_modal or 0)) * line.jumlah_terjual for line in header.detail), Decimal('0'))
+        discount = Decimal(str(header.diskon or 0))
+        if header.status_bayar != 'void':
+            gross += raw; discounts += discount; hpp += cost
+        details.append((f'TRX-{header.id}', header.tanggal.isoformat(), header.nama_pelanggan or '',
+                        raw, discount, raw - discount, cost, header.status_bayar, header.void_alasan or ''))
+    for sale in db.session.query(Transaksi).filter(Transaksi.tanggal.between(start, end)).all():
+        total = Decimal(str(sale.harga_satuan)) * sale.jumlah_terjual
+        cost = Decimal(str(sale.barang.harga_beli or 0)) * sale.jumlah_terjual if sale.barang else Decimal('0')
+        if sale.status_bayar != 'void': gross += total; hpp += cost
+        details.append((f'LEG-{sale.id}', sale.tanggal.isoformat(), sale.nama_pelanggan or '',
+                        total, Decimal('0'), total, cost, sale.status_bayar, ''))
+    returns = Decimal(str(db.session.query(db.func.coalesce(db.func.sum(ReturTransaksi.selisih_uang), 0)).filter(
+        ReturTransaksi.tanggal.between(start, end)).scalar() or 0))
+    cost_rows = db.session.query(BiayaOperasional.kategori, db.func.sum(BiayaOperasional.nominal)).filter(
+        BiayaOperasional.tanggal.between(start, end)).group_by(BiayaOperasional.kategori).all()
+    cost_map = {key: Decimal(str(value or 0)) for key, value in cost_rows}
+    operating = sum((v for k, v in cost_map.items()
+                     if k not in {'Penarikan Pemilik (Prive)', 'Kulakan Barang'}), Decimal('0'))
+    prive = cost_map.get('Penarikan Pemilik (Prive)', Decimal('0'))
+    purchases = cost_map.get('Kulakan Barang', Decimal('0')) + Decimal(str(db.session.query(db.func.coalesce(db.func.sum(RekapBelanja.total), 0)).filter(
+        RekapBelanja.tanggal_acuan.between(start, end),
+        RekapBelanja.kategori_arus_kas == 'Kulakan Barang').scalar() or 0))
+    profit = gross - discounts + returns - hpp - operating
+    book = Workbook(); summary = book.active; summary.title = 'Laba Rugi'
+    for row in [('Periode', start.isoformat(), end.isoformat()), ('Omzet Kotor', float(gross)),
+                ('Diskon', float(discounts)), ('Retur / Penyesuaian', float(returns)),
+                ('HPP / Modal Terjual', float(hpp)), ('Kulakan Barang', float(purchases)),
+                ('Biaya Operasional', float(operating)), ('Laba Bersih', float(profit)),
+                ('Penarikan Pemilik (Prive)', float(prive)),
+                ('Kas setelah prive (indikatif)', float(profit - prive))]:
+        summary.append(row)
+    sheet = book.create_sheet('Rincian Transaksi')
+    sheet.append(['Kode', 'Tanggal', 'Pelanggan', 'Subtotal', 'Diskon', 'Total Bersih', 'HPP', 'Status', 'Alasan Void'])
+    for row in details: sheet.append([*row[:3], *(float(x) for x in row[3:7]), *row[7:]])
+    stream = io.BytesIO(); book.save(stream); stream.seek(0)
+    return send_file(stream, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                     as_attachment=True, download_name=f'laba_rugi_{start}_{end}.xlsx')

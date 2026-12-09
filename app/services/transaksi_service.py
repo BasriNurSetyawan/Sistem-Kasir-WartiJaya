@@ -2,7 +2,7 @@ import hashlib
 import json
 import secrets
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy import func, select, update
@@ -11,7 +11,7 @@ from app import db
 from app.business_time import business_today
 from app.repositories import transaksi_repository
 from app.models import (
-    Barang, DetailTransaksi, IdempotencyRecord, ReturTransaksi, StockAdjustment,
+    Barang, DetailTransaksi, IdempotencyRecord, Pelanggan, ReturTransaksi, StockAdjustment,
     TransaksiHeader,
 )
 from app.audit import record_audit
@@ -101,19 +101,14 @@ def execute_idempotent_transaction(key, endpoint, payload, operation):
 
 
 def record_sale(item_id, quantity, sold_on, **kwargs):
-    nominal_bayar = kwargs.pop('nominal_bayar', Decimal('0'))
-    status_bayar = kwargs.get('status_bayar', 'lunas')
-    nama_pelanggan = kwargs.get('nama_pelanggan')
-    nominal_bayar, sisa_piutang = validate_payment(
-        _total_for_lines([{'barang_id': item_id, 'jumlah_terjual': quantity}]),
-        nominal_bayar, status_bayar, nama_pelanggan,
+    return_header = kwargs.get('return_header', False)
+    remaining = record_sale_batch(
+        [{'barang_id': item_id, 'jumlah_terjual': quantity}], sold_on, **kwargs,
     )
-    kwargs.update(nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang)
-    try:
-        return transaksi_repository.record_sale(item_id, quantity, sold_on, **kwargs)
-    except SQLAlchemyError:
-        db.session.rollback()
-        raise
+    if return_header:
+        stock, header_id = remaining
+        return stock[item_id], header_id
+    return remaining[item_id]
 
 
 def record_sale_batch(lines, sold_on, client_key=None, **kwargs):
@@ -135,15 +130,51 @@ def record_sale_batch(lines, sold_on, client_key=None, **kwargs):
             normalized['satuan'] = 'eceran'
         normalized_lines.append(normalized)
     lines = normalized_lines
-    nominal_bayar = kwargs.pop('nominal_bayar', Decimal('0'))
+    try:
+        discount = Decimal(str(kwargs.pop('diskon', 0) or 0))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError('Diskon harus berupa angka yang valid.') from exc
+    if not discount.is_finite():
+        raise ValueError('Diskon harus berupa angka yang valid.')
+    discount = discount.quantize(Decimal('0.01'))
+    gross = _total_for_lines(lines)
+    if discount < 0 or discount > gross:
+        raise ValueError('Diskon harus antara Rp 0.00 dan subtotal transaksi.')
+    discount = discount.quantize(Decimal('0.01'))
     status_bayar = kwargs.get('status_bayar', 'lunas')
     nama_pelanggan = kwargs.get('nama_pelanggan')
+    customer_id = kwargs.pop('pelanggan_id', None)
+    if status_bayar == 'kasbon' and nama_pelanggan:
+        nama_pelanggan = ' '.join(nama_pelanggan.split())
+        kwargs['nama_pelanggan'] = nama_pelanggan
+        customer = db.session.scalar(select(Pelanggan).where(
+            func.lower(Pelanggan.nama) == nama_pelanggan.strip().casefold()
+        ).limit(1).with_for_update())
+        if customer is None:
+            customer = Pelanggan(nama=' '.join(nama_pelanggan.split()))
+            db.session.add(customer)
+            db.session.flush()
+        customer_id = customer.id
+    nominal_bayar = kwargs.pop('nominal_bayar', Decimal('0'))
     nominal_bayar, sisa_piutang = validate_payment(
-        _total_for_lines(lines), nominal_bayar, status_bayar, nama_pelanggan,
+        gross - discount, nominal_bayar, status_bayar, nama_pelanggan,
     )
+    if status_bayar == 'kasbon' and customer_id:
+        customer = db.session.get(Pelanggan, customer_id)
+        if customer and customer.limit_kasbon and customer.limit_kasbon > 0:
+            current = db.session.query(func.coalesce(func.sum(TransaksiHeader.sisa_piutang), 0)).filter(
+                TransaksiHeader.status_bayar == 'kasbon',
+                (TransaksiHeader.pelanggan_id == customer_id)
+                | (func.lower(TransaksiHeader.nama_pelanggan) == customer.nama.casefold()),
+            ).scalar()
+            if Decimal(str(current or 0)) + sisa_piutang > Decimal(str(customer.limit_kasbon)):
+                raise ValueError('Transaksi ditolak: limit kasbon pelanggan akan terlampaui.')
     kwargs.update(nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang)
     try:
-        return transaksi_repository.record_sale_batch(lines, sold_on, client_key=client_key, **kwargs)
+        return transaksi_repository.record_sale_batch(
+            lines, sold_on, client_key=client_key, diskon=discount,
+            pelanggan_id=customer_id, **kwargs,
+        )
     except SQLAlchemyError:
         db.session.rollback()
         raise
@@ -165,10 +196,66 @@ def latest_receipts(limit=50):
         raise
 
 
+def search_receipts(query='', page=1, per_page=25):
+    rows = transaksi_repository.latest_receipts(5000)
+    needle = (query or '').strip().casefold()
+    if needle:
+        rows = [row for row in rows if needle in row['kode'].casefold()
+                or needle in (row.get('nama_pelanggan') or '').casefold()]
+    total = len(rows)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(max(page, 1), pages)
+    return rows[(page - 1) * per_page:page * per_page], total, pages, page
+
+
 def mark_receipt_paid(header_id, user_id=None):
     try:
         return transaksi_repository.mark_receipt_paid(header_id, user_id=user_id)
     except SQLAlchemyError:
+        db.session.rollback()
+        raise
+
+
+def void_receipt(header_id, reason, user_id=None):
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError('Alasan void wajib diisi.')
+    try:
+        header = db.session.scalar(select(TransaksiHeader).where(
+            TransaksiHeader.id == header_id,
+        ).with_for_update())
+        if header is None:
+            return None
+        if header.status_bayar == 'void':
+            raise ValueError('Transaksi ini sudah di-void.')
+        if db.session.scalar(select(ReturTransaksi.id).where(
+            ReturTransaksi.transaksi_asal_id == header_id,
+        ).limit(1)):
+            raise ValueError('Transaksi yang sudah memiliki retur tidak dapat di-void.')
+        for detail in header.detail:
+            item = db.session.scalar(select(Barang).where(
+                Barang.id == detail.barang_id,
+            ).with_for_update())
+            if item is None:
+                continue
+            before = item.stok
+            item.stok += detail.jumlah_terjual
+            db.session.add(StockAdjustment(
+                barang_id=item.id, referensi_tipe='pembatalan',
+                referensi_id=f'void-{header.id}-{detail.id}',
+                delta_qty=detail.jumlah_terjual, stok_sebelum=before,
+                stok_sesudah=item.stok, user_id=user_id,
+                catatan=f'Void TRX-{header.id}: {reason.strip()[:400]}',
+            ))
+        old_status = header.status_bayar
+        header.status_bayar = 'void'
+        header.sisa_piutang = Decimal('0.00')
+        header.void_alasan = reason.strip()[:500]
+        record_audit('transaksi_void', 'transaksi_header', header.id, user_id=user_id,
+                     detail={'status_sebelumnya': old_status, 'alasan': header.void_alasan,
+                             'stok_dikembalikan': sum(d.jumlah_terjual for d in header.detail)})
+        db.session.commit()
+        return header
+    except Exception:
         db.session.rollback()
         raise
 
@@ -238,6 +325,8 @@ def record_return(header_id, barang_asal_id, qty_retur, jenis_retur,
         )
         if header is None:
             return None
+        if header.status_bayar == 'void':
+            raise ValueError('Transaksi yang sudah di-void tidak dapat diretur.')
         details = db.session.query(DetailTransaksi).filter_by(
             transaksi_id=header_id, barang_id=barang_asal_id,
         ).all()

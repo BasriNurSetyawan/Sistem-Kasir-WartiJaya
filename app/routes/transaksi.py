@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal, InvalidOperation
 
 from flask import current_app, g, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
@@ -47,8 +48,11 @@ def catat_transaksi():
         item_id, quantity, sold_on = sale_args(data, business_today())
         status_bayar, nama_pelanggan = payment_args(data)
         nominal_bayar = payment_amount(data)
+        diskon = Decimal(str(data.get('diskon_rp', 0) or 0))
+        if not diskon.is_finite() or diskon < 0:
+            raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
         key = _idempotency_key(data)
-    except ValueError as exc:
+    except (ValueError, InvalidOperation) as exc:
         return jsonify({'error': str(exc)}), 400
 
     try:
@@ -59,7 +63,7 @@ def catat_transaksi():
                     client_key=key if len(key) <= 64 else None,
                     return_header=True, user_id=getattr(g, 'api_user_id', None),
                     status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
-                    nominal_bayar=nominal_bayar,
+                    nominal_bayar=nominal_bayar, diskon=diskon,
                 )
                 return {'pesan': 'Transaksi berhasil', 'sisa_stok': remaining}, transaction_id
             payload, status = execute_idempotent_transaction(
@@ -94,8 +98,11 @@ def catat_transaksi_keranjang():
         lines, sold_on = sale_batch_args(data, business_today())
         status_bayar, nama_pelanggan = payment_args(data)
         nominal_bayar = payment_amount(data)
+        diskon = Decimal(str(data.get('diskon_rp', 0) or 0))
+        if not diskon.is_finite() or diskon < 0:
+            raise ValueError('Diskon harus berupa angka non-negatif yang valid.')
         key = _idempotency_key(data)
-    except ValueError as exc:
+    except (ValueError, InvalidOperation) as exc:
         return jsonify({'error': str(exc)}), 400
     try:
         if key:
@@ -104,7 +111,7 @@ def catat_transaksi_keranjang():
                     lines, sold_on, client_key=key if len(key) <= 64 else None,
                     commit=False, return_header=True, user_id=getattr(g, 'api_user_id', None),
                     status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
-                    nominal_bayar=nominal_bayar,
+                    nominal_bayar=nominal_bayar, diskon=diskon,
                 )
                 return {
                     'pesan': 'Transaksi berhasil', 'sisa_stok': remaining,
@@ -113,12 +120,13 @@ def catat_transaksi_keranjang():
             payload, status = execute_idempotent_transaction(
                 key, 'POST /api/transaksi/cart',
                 {'items': lines, 'tanggal': sold_on.isoformat(), 'status_bayar': status_bayar,
-                 'nama_pelanggan': nama_pelanggan, 'nominal_bayar': str(nominal_bayar)}, operation,
+                 'nama_pelanggan': nama_pelanggan, 'nominal_bayar': str(nominal_bayar),
+                 'diskon_rp': str(diskon)}, operation,
             )
             return jsonify(payload), status
         remaining = record_sale_batch(lines, sold_on, user_id=getattr(g, 'api_user_id', None),
                                       status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
-                                      nominal_bayar=nominal_bayar)
+                                      nominal_bayar=nominal_bayar, diskon=diskon)
     except IdempotencyConflict as exc:
         return jsonify({'error': str(exc)}), 409
     except ItemNotFound:

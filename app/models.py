@@ -56,6 +56,9 @@ class TransaksiHeader(db.Model):
     nama_pelanggan = db.Column(db.String(100), nullable=True)
     nominal_bayar = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
     sisa_piutang = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    diskon = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    pelanggan_id = db.Column(db.Integer, db.ForeignKey('pelanggan.id'), nullable=True, index=True)
+    void_alasan = db.Column(db.String(500), nullable=True)
     detail = db.relationship(
         'DetailTransaksi', back_populates='transaksi', cascade='all, delete-orphan',
         lazy=True,
@@ -104,6 +107,7 @@ class RekapBelanja(db.Model):
     total = db.Column(db.Numeric(14, 2), nullable=False)
     source_file = db.Column(db.String(255), nullable=False)
     source_sha256 = db.Column(db.String(64), nullable=False)
+    kategori_arus_kas = db.Column(db.String(50), nullable=False, default='Kulakan Barang', server_default='Kulakan Barang')
     source_sheet = db.Column(db.String(100), nullable=False)
     source_row = db.Column(db.Integer, nullable=False)
 
@@ -140,6 +144,30 @@ class Pengguna(db.Model):
     role = db.Column(db.String(20), nullable=False)
     aktif = db.Column(db.Boolean, nullable=False, default=True)
     dibuat_pada = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class Pelanggan(db.Model):
+    __tablename__ = 'pelanggan'
+    id = db.Column(db.Integer, primary_key=True)
+    nama = db.Column(db.String(100), nullable=False, index=True)
+    telepon = db.Column(db.String(40), nullable=True)
+    alamat = db.Column(db.String(255), nullable=True)
+    limit_kasbon = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    __table_args__ = (db.CheckConstraint('limit_kasbon >= 0', name='ck_pelanggan_limit_nonnegative'),)
+
+
+class TutupKasir(db.Model):
+    __tablename__ = 'tutup_kasir'
+    id = db.Column(db.Integer, primary_key=True)
+    tanggal = db.Column(db.Date, nullable=False, index=True)
+    modal_awal = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    uang_tunai_sistem = db.Column(db.Numeric(14, 2), nullable=False)
+    uang_fisik_laci = db.Column(db.Numeric(14, 2), nullable=False)
+    selisih = db.Column(db.Numeric(14, 2), nullable=False)
+    catatan = db.Column(db.String(500), nullable=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('pengguna.id'), nullable=False)
+    dibuat_pada = db.Column(db.DateTime(timezone=True), nullable=False, default=business_now)
+    __table_args__ = (db.UniqueConstraint('tanggal', name='uq_tutup_kasir_tanggal'),)
 
 
 class AIInsight(db.Model):
@@ -235,13 +263,13 @@ class BiayaOperasional(db.Model):
     __tablename__ = 'biaya_operasional'
     id = db.Column(db.Integer, primary_key=True)
     tanggal = db.Column(db.Date, nullable=False, default=business_today, index=True)
-    kategori = db.Column(db.String(30), nullable=False)
+    kategori = db.Column(db.String(50), nullable=False)
     keterangan = db.Column(db.String(255), nullable=True)
     nominal = db.Column(db.Numeric(14, 2), nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey('pengguna.id'), nullable=True)
     dibuat_pada = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     __table_args__ = (
-        db.CheckConstraint("kategori IN ('Listrik', 'Plastik', 'Transportasi', 'Lainnya')", name='ck_biaya_operasional_kategori'),
+        db.CheckConstraint("kategori IN ('Listrik', 'Plastik', 'Transportasi', 'Lainnya', 'Kulakan Barang', 'Biaya Operasional', 'Penarikan Pemilik (Prive)')", name='ck_biaya_operasional_kategori'),
         db.CheckConstraint('nominal >= 0', name='ck_biaya_operasional_nominal_nonnegative'),
     )
 

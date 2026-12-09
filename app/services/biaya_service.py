@@ -8,7 +8,9 @@ from app.models import BiayaOperasional
 
 
 def create_cost(tanggal, kategori, keterangan, nominal, user_id=None):
-    if kategori not in {'Listrik', 'Plastik', 'Transportasi', 'Lainnya'}:
+    allowed = {'Listrik', 'Plastik', 'Transportasi', 'Lainnya', 'Kulakan Barang',
+               'Biaya Operasional', 'Penarikan Pemilik (Prive)'}
+    if kategori not in allowed:
         raise ValueError('Kategori biaya operasional tidak valid.')
     amount = Decimal(str(nominal))
     if not amount.is_finite() or amount < 0:
@@ -36,7 +38,9 @@ def list_costs(start=None, until=None, limit=100):
 
 
 def total_costs(start=None, until=None):
-    query = db.session.query(func.coalesce(func.sum(BiayaOperasional.nominal), 0))
+    query = db.session.query(func.coalesce(func.sum(BiayaOperasional.nominal), 0)).filter(
+        BiayaOperasional.kategori.notin_(['Penarikan Pemilik (Prive)', 'Kulakan Barang']),
+    )
     if start is not None:
         query = query.filter(BiayaOperasional.tanggal >= start)
     if until is not None:

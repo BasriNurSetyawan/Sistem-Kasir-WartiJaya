@@ -55,6 +55,7 @@
           <div class="cashier-summary-heading"><strong>Ringkasan Kasir</strong><small>Hitung otomatis</small></div>
           <div class="cashier-summary-row"><span>Total Barang / Unit</span><strong id="summary-item-count">0 item (0 unit)</strong></div>
           <div class="cashier-summary-row total-row"><span>Total Belanja</span><strong id="summary-total">Rp 0</strong></div>
+          <div class="cashier-payment-row"><label for="discount-amount">Diskon per nota (Rp)</label><input id="discount-amount" name="diskon_rp" type="number" min="0" step="0.01" value="0" style="max-width:160px"></div>
           <div class="cashier-payment-row">
             <span>Uang Diterima / Bayar</span><strong id="summary-paid">Rp 0</strong>
           </div>
@@ -83,6 +84,10 @@
               <option value="transfer_qris">Transfer / QRIS</option>
               <option value="kasbon">Kasbon (Belum Lunas)</option>
             </select>
+          </label>
+          <label class="checkout-field" for="customer-name">
+            <span class="checkout-label">Pilih pelanggan tetap (opsional)</span>
+            <select id="customer-profile"><option value="">Pelanggan baru / ketik nama</option>{% for customer in customers %}<option value="{{ customer.nama }}" data-limit="{{ customer.limit_kasbon }}">{{ customer.nama }}{% if customer.limit_kasbon > 0 %} · limit Rp {{ customer.limit_kasbon }}{% endif %}</option>{% endfor %}</select>
           </label>
           <label class="checkout-field" for="customer-name">
             <span class="checkout-label">Nama Pelanggan <small class="checkout-badge">Wajib untuk kasbon</small></span>

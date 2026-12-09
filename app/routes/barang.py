@@ -1,4 +1,4 @@
-from flask import current_app, jsonify, request
+from flask import current_app, g, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.repositories.barang_repository import ItemHasSales
@@ -9,6 +9,8 @@ from app.services import barang_service
 
 @api_bp.route('/barang', methods=['POST'])
 def tambah_barang():
+    if getattr(g, 'api_role', None) != 'admin':
+        return jsonify({'error': 'Aksi ini hanya dapat dilakukan admin.'}), 403
     try:
         values = new_item(json_object())
     except ValueError as exc:
@@ -50,6 +52,8 @@ def get_semua_barang():
 
 @api_bp.route('/barang/<int:item_id>', methods=['PUT'])
 def perbarui_barang(item_id):
+    if getattr(g, 'api_role', None) != 'admin':
+        return jsonify({'error': 'Aksi ini hanya dapat dilakukan admin.'}), 403
     try:
         values = new_item(json_object())
     except ValueError as exc:
@@ -66,6 +70,8 @@ def perbarui_barang(item_id):
 
 @api_bp.route('/barang/<int:item_id>', methods=['DELETE'])
 def hapus_barang(item_id):
+    if getattr(g, 'api_role', None) != 'admin':
+        return jsonify({'error': 'Aksi ini hanya dapat dilakukan admin.'}), 403
     try:
         deleted = barang_service.delete_item(item_id)
     except ItemHasSales:

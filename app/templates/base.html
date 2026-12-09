@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" sizes="192x192" href="/static/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
-  <title>{% block title %}Toko Warti Jaya{% endblock %} · Toko Warti Jaya</title>
+  <title>{% block title %}Toko Warti Jaya{% endblock %} Â· Toko Warti Jaya</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
   <style>
@@ -225,26 +225,27 @@
   <aside class="sidebar" id="primarySidebar">
     <div class="sidebar-header">
       <a class="brand" href="{{ url_for('ui.dashboard') }}"><span class="brand-mark">WJ</span><span>Toko <b>Warti Jaya</b><small>POS &amp; operasional</small></span></a>
-      <button type="button" class="nav-toggle" aria-label="Buka menu" aria-expanded="false" aria-controls="primaryNavigation">☰</button>
+      <button type="button" class="nav-toggle" aria-label="Buka menu" aria-expanded="false" aria-controls="primaryNavigation">â˜°</button>
     </div>
     <div class="nav-menu" id="primaryNavigation">
     <div class="nav-label">MENU UTAMA</div>
     <nav class="nav">
-      <a class="{{ 'active' if request.endpoint == 'ui.dashboard' else '' }}" href="{{ url_for('ui.dashboard') }}"><span>⌂</span> Ringkasan</a>
-      <a class="{{ 'active' if request.endpoint in ['ui.barang','ui.edit_barang'] else '' }}" href="{{ url_for('ui.barang') }}"><span>▦</span> Barang</a>
-      <a class="{{ 'active' if request.endpoint == 'ui.transaksi' else '' }}" href="{{ url_for('ui.transaksi') }}"><span>＋</span> Transaksi</a>
-      <a class="{{ 'active' if request.endpoint == 'ui.rekap' else '' }}" href="{{ url_for('ui.rekap') }}"><span>▤</span> Rekap penjualan</a>
-      <a class="{{ 'active' if request.endpoint == 'ui.belanja' else '' }}" href="{{ url_for('ui.belanja') }}"><span>▧</span> Nota belanja</a>
-      <a class="{{ 'active' if request.endpoint == 'ui.prediksi' else '' }}" href="{{ url_for('ui.prediksi') }}"><span>⌁</span> Prediksi AI</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.dashboard' else '' }}" href="{{ url_for('ui.dashboard') }}"><span>âŒ‚</span> Ringkasan</a>
+      <a class="{{ 'active' if request.endpoint in ['ui.barang','ui.edit_barang'] else '' }}" href="{{ url_for('ui.barang') }}"><span>â–¦</span> Barang</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.transaksi' else '' }}" href="{{ url_for('ui.transaksi') }}"><span>ï¼‹</span> Transaksi</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.rekap' else '' }}" href="{{ url_for('ui.rekap') }}"><span>â–¤</span> Rekap penjualan</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.belanja' else '' }}" href="{{ url_for('ui.belanja') }}"><span>â–§</span> Nota belanja</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.prediksi' else '' }}" href="{{ url_for('ui.prediksi') }}"><span>âŒ</span> Prediksi AI</a>
       {% if current_user and current_user.role == 'admin' %}
       <div class="nav-label nav-spaced">ADMINISTRASI</div>
-      <a class="{{ 'active' if request.endpoint == 'ui.pengguna' else '' }}" href="{{ url_for('ui.pengguna') }}"><span>♙</span> Pengguna</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.pengguna' else '' }}" href="{{ url_for('ui.pengguna') }}"><span>â™™</span> Pengguna</a>
       {% endif %}
+      {% if current_user and current_user.role == 'admin' %}<a class="{{ 'active' if request.endpoint == 'ui.tutup_kasir' else '' }}" href="{{ url_for('ui.tutup_kasir') }}"><span>▣</span> Tutup Kasir</a>{% endif %}
     </nav>
     <div class="sidebar-bottom">
       <div class="online"><i></i> Sistem aktif &middot; AI Siap</div>
       <div class="user-chip"><div class="avatar">{{ current_user.username[:1]|upper }}</div><div><b>{{ current_user.username }}</b><small>{{ 'Administrator' if current_user.role == 'admin' else 'Kasir' }}</small></div></div>
-      <form method="post" action="{{ url_for('ui.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout" type="submit">Keluar <span>↗</span></button></form>
+      <form method="post" action="{{ url_for('ui.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout" type="submit">Keluar <span>â†—</span></button></form>
     </div>
     </div>
   </aside>
@@ -257,14 +258,14 @@
         {% endwith %}
       </div>
       {% block content %}{% endblock %}
-      <footer class="footer">Toko Warti Jaya <span>·</span> Sistem Kasir Cerdas &amp; AI Hybrid</footer>
+      <footer class="footer">Toko Warti Jaya <span>Â·</span> Sistem Kasir Cerdas &amp; AI Hybrid</footer>
     </div>
   </main>
 </div>
 
 <!-- Floating AI Copilot Trigger -->
 <button id="aiCopilotFab" class="ai-fab-btn" type="button">
-  <span>✨</span>
+  <span>âœ¨</span>
   <span>Tanya AI Copilot</span>
 </button>
 
@@ -272,7 +273,7 @@
 <div id="aiCopilotModal" class="ai-drawer" style="display:none;">
   <div class="ai-drawer-header">
     <div style="display:flex; align-items:center; gap:10px;">
-      <div class="ai-avatar">✨</div>
+      <div class="ai-avatar">âœ¨</div>
       <div>
         <b style="font-size:13px; display:block;">Asisten AI Toko Warti Jaya</b>
         <small style="opacity:0.85; font-size:10px;">Asisten lokal untuk operasional toko</small>
@@ -281,10 +282,10 @@
     <button id="aiCloseBtn" class="ai-close-btn" type="button">&times;</button>
   </div>
   <div class="ai-drawer-quick">
-    <button type="button" class="ai-chip" data-prompt="Barang apa yang paling mendesak direstok hari ini?">📦 Stok Kritis</button>
-    <button type="button" class="ai-chip" data-prompt="Bagaimana rekap transaksi dan omzet hari ini?">💰 Rekap Hari Ini</button>
-    <button type="button" class="ai-chip" data-prompt="Apa saja produk paling laris dalam 28 hari terakhir?">🔥 Produk Terlaris</button>
-    <button type="button" class="ai-chip" data-prompt="Berapa estimasi total modal yang dibutuhkan untuk restok?">💵 Estimasi Modal</button>
+    <button type="button" class="ai-chip" data-prompt="Barang apa yang paling mendesak direstok hari ini?">ðŸ“¦ Stok Kritis</button>
+    <button type="button" class="ai-chip" data-prompt="Bagaimana rekap transaksi dan omzet hari ini?">ðŸ’° Rekap Hari Ini</button>
+    <button type="button" class="ai-chip" data-prompt="Apa saja produk paling laris dalam 28 hari terakhir?">ðŸ”¥ Produk Terlaris</button>
+    <button type="button" class="ai-chip" data-prompt="Berapa estimasi total modal yang dibutuhkan untuk restok?">ðŸ’µ Estimasi Modal</button>
     <button type="button" class="ai-chip" data-prompt="kasbon">Data Kasbon</button>
   </div>
   <div id="aiChatMessages" class="ai-drawer-body">
@@ -297,8 +298,8 @@
     <div class="ai-chat-actions">
       <button id="aiChatActionsBtn" class="ai-chat-actions-btn" type="button" aria-label="Aksi percakapan" aria-expanded="false">+</button>
       <div id="aiChatActionsMenu" class="ai-chat-actions-menu" hidden>
-        <button id="aiNewChatBtn" type="button"><span aria-hidden="true">✎</span> Chat Baru</button>
-        <button id="aiResetChatBtn" class="danger" type="button"><span aria-hidden="true">♲</span> Reset Riwayat Chat</button>
+        <button id="aiNewChatBtn" type="button"><span aria-hidden="true">âœŽ</span> Chat Baru</button>
+        <button id="aiResetChatBtn" class="danger" type="button"><span aria-hidden="true">â™²</span> Reset Riwayat Chat</button>
       </div>
     </div>
     <input type="text" id="aiMessageInput" placeholder="Tanyakan inventori, omzet, atau restok..." autocomplete="off" required>

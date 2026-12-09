@@ -29,7 +29,7 @@ def list_details(page, per_page):
 
 
 def record_purchase_note(outlet, purchased_on, nama_barang, jumlah, harga_beli_satuan,
-                         item_id=None, user_id=None):
+                         item_id=None, user_id=None, kategori_arus_kas='Kulakan Barang'):
     if not isinstance(outlet, str) or not outlet.strip():
         raise ValueError('Nama outlet/pemasok wajib diisi.')
     if not isinstance(nama_barang, str) or not nama_barang.strip():
@@ -57,6 +57,7 @@ def record_purchase_note(outlet, purchased_on, nama_barang, jumlah, harga_beli_s
             cakupan='tanggal', keterangan_tanggal=purchased_on.isoformat(), total=total,
             source_file='nota_manual', source_sha256=source_hash,
             source_sheet='input_manual', source_row=1,
+            kategori_arus_kas=kategori_arus_kas,
         )
         detail = DetailBelanja(
             outlet=outlet.strip(), tanggal=purchased_on, nama_barang=nama_barang.strip(),

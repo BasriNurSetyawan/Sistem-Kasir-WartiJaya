@@ -22,7 +22,7 @@ class InsufficientStock(Exception):
 
 def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_header=False,
                       user_id=None, status_bayar='lunas', nama_pelanggan=None,
-                      nominal_bayar=0, sisa_piutang=0):
+                      nominal_bayar=0, sisa_piutang=0, diskon=0, pelanggan_id=None):
     """Reserve every line atomically, then persist one header and its details."""
     quantities = defaultdict(int)
     for line in lines:
@@ -67,7 +67,8 @@ def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_he
 
         header = TransaksiHeader(tanggal=sold_on, client_key=client_key,
                                  status_bayar=status_bayar, nama_pelanggan=nama_pelanggan,
-                                 nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang)
+                                 nominal_bayar=nominal_bayar, sisa_piutang=sisa_piutang,
+                                 diskon=diskon, pelanggan_id=pelanggan_id)
         db.session.add(header)
         db.session.flush()
         db.session.add_all([
@@ -119,8 +120,8 @@ def mark_receipt_paid(header_id, user_id=None):
     if header is None:
         return None
     if header.status_bayar == 'kasbon':
-        total = sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
-                     for detail in header.detail), Decimal('0.00'))
+        total = max(Decimal('0.00'), sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
+                     for detail in header.detail), Decimal('0.00')) - Decimal(str(header.diskon or 0)))
         header.status_bayar = 'lunas'
         header.nominal_bayar = min(
             total,
@@ -141,20 +142,26 @@ def _daily_legacy(start, until):
         func.coalesce(
             func.sum(Transaksi.jumlah_terjual * Transaksi.harga_satuan), 0
         ).label('total_penghasilan'),
-    ).filter(Transaksi.tanggal.between(start, until)) \
+    ).filter(Transaksi.tanggal.between(start, until), Transaksi.status_bayar != 'void') \
      .group_by(Transaksi.tanggal).all()
 
 
 def _daily_header(start, until):
-    return db.session.query(
-        TransaksiHeader.tanggal,
-        func.count(func.distinct(TransaksiHeader.id)).label('total_transaksi'),
-        func.coalesce(func.sum(DetailTransaksi.jumlah_terjual), 0).label('jumlah_terjual'),
-        func.coalesce(
-            func.sum(DetailTransaksi.jumlah_terjual * DetailTransaksi.harga_satuan), 0
-        ).label('total_penghasilan'),
-    ).join(DetailTransaksi).filter(TransaksiHeader.tanggal.between(start, until)) \
-     .group_by(TransaksiHeader.tanggal).all()
+    per_receipt = db.session.query(
+        TransaksiHeader.id.label('id'), TransaksiHeader.tanggal.label('tanggal'),
+        TransaksiHeader.diskon.label('diskon'),
+        func.sum(DetailTransaksi.jumlah_terjual).label('jumlah_terjual'),
+        func.sum(DetailTransaksi.jumlah_terjual * DetailTransaksi.harga_satuan).label('gross'),
+    ).join(DetailTransaksi).filter(
+        TransaksiHeader.tanggal.between(start, until), TransaksiHeader.status_bayar != 'void',
+    ).group_by(TransaksiHeader.id, TransaksiHeader.tanggal, TransaksiHeader.diskon).subquery()
+    rows = db.session.query(
+        per_receipt.c.tanggal,
+        func.count(per_receipt.c.id).label('total_transaksi'),
+        func.sum(per_receipt.c.jumlah_terjual).label('jumlah_terjual'),
+        func.sum(per_receipt.c.gross - per_receipt.c.diskon).label('total_penghasilan'),
+    ).group_by(per_receipt.c.tanggal).all()
+    return rows
 
 
 def daily_rows(start, until):
@@ -191,14 +198,14 @@ def payment_totals(start, until):
     receivable = Decimal('0')
     headers = db.session.query(TransaksiHeader).options(
         joinedload(TransaksiHeader.detail)
-    ).filter(TransaksiHeader.tanggal.between(start, until)).all()
+    ).filter(TransaksiHeader.tanggal.between(start, until), TransaksiHeader.status_bayar != 'void').all()
     return_offsets = dict(db.session.query(
         ReturTransaksi.transaksi_asal_id,
         func.coalesce(func.sum(ReturTransaksi.piutang_dipotong), 0),
     ).group_by(ReturTransaksi.transaksi_asal_id).all())
     for header in headers:
-        total = sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
-                     for detail in header.detail), Decimal('0'))
+        total = max(Decimal('0'), sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
+                     for detail in header.detail), Decimal('0')) - Decimal(str(header.diskon or 0)))
         if header.status_bayar == 'kasbon':
             paid += min(max(Decimal(str(header.nominal_bayar or 0)), Decimal('0')), total)
             stored_receivable = header.sisa_piutang
@@ -208,7 +215,9 @@ def payment_totals(start, until):
             paid += min(max(Decimal(str(header.nominal_bayar or 0)), Decimal('0')), total)
         else:
             paid += total
-    for sale in db.session.query(Transaksi).filter(Transaksi.tanggal.between(start, until)).all():
+    for sale in db.session.query(Transaksi).filter(
+        Transaksi.tanggal.between(start, until), Transaksi.status_bayar != 'void',
+    ).all():
         total = Decimal(str(sale.harga_satuan)) * sale.jumlah_terjual
         if sale.status_bayar == 'kasbon':
             paid += min(max(Decimal(str(sale.nominal_bayar or 0)), Decimal('0')), total)
@@ -236,7 +245,7 @@ def daily_sales_for_period(start, until):
         DetailTransaksi.barang_id,
         TransaksiHeader.tanggal,
         func.sum(DetailTransaksi.jumlah_terjual).label('total_harian'),
-    ).join(TransaksiHeader).filter(TransaksiHeader.tanggal.between(start, until)) \
+    ).join(TransaksiHeader).filter(TransaksiHeader.tanggal.between(start, until), TransaksiHeader.status_bayar != 'void') \
      .group_by(DetailTransaksi.barang_id, TransaksiHeader.tanggal).all()
     for row in [*legacy, *details]:
         totals[(row.barang_id, row.tanggal)] += int(row.total_harian)
@@ -274,12 +283,16 @@ def latest_receipts(limit=50):
     for header in headers:
         lines = [{'barang_id': line.barang_id, 'nama_barang': line.barang.nama_barang, 'jumlah_terjual': line.jumlah_terjual,
                   'subtotal': str(line.harga_satuan * line.jumlah_terjual)} for line in header.detail]
-        total = sum((Decimal(line['subtotal']) for line in lines), Decimal('0.00'))
+        gross = sum((Decimal(line['subtotal']) for line in lines), Decimal('0.00'))
+        discount = Decimal(str(header.diskon or 0))
+        total = max(Decimal('0.00'), gross - discount)
         paid = min(max(Decimal(str(header.nominal_bayar or 0)), Decimal('0')), total)
         receivable = (Decimal(str(header.sisa_piutang)) if header.sisa_piutang is not None
                       else max(total - paid, Decimal('0.00')))
         receipts.append({'id': header.id, 'kode': f'TRX-{header.id}', 'tanggal': header.dibuat_pada.isoformat(),
-                         'items': lines, 'total': str(total), 'status_bayar': header.status_bayar,
+                         'items': lines, 'subtotal': str(gross), 'diskon': str(discount),
+                         'total': str(total), 'status_bayar': header.status_bayar,
+                         'void_alasan': header.void_alasan,
                          'nama_pelanggan': header.nama_pelanggan, 'nominal_bayar': str(paid),
                          'sisa_piutang': str(receivable)})
     legacy = db.session.query(Transaksi).options(joinedload(Transaksi.barang)).order_by(
@@ -301,7 +314,9 @@ def latest_receipts(limit=50):
 def get_all_receipt_itemsets():
     """Return a list of item_id sets representing transactions."""
     receipts_map = defaultdict(set)
-    details = db.session.query(DetailTransaksi.transaksi_id, DetailTransaksi.barang_id).all()
+    details = db.session.query(DetailTransaksi.transaksi_id, DetailTransaksi.barang_id).join(
+        TransaksiHeader
+    ).filter(TransaksiHeader.status_bayar != 'void').all()
     for tx_id, item_id in details:
         receipts_map[f"h_{tx_id}"].add(item_id)
 

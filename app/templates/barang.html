@@ -2,6 +2,7 @@
 {% block title %}Barang{% endblock %}
 {% block content %}
 <div class="page-heading"><div><span class="eyebrow">KATALOG</span><h1>Barang</h1><p>Kelola produk, stok, harga jual, dan kedaluwarsa.</p></div></div>
+{% if current_user.role == 'admin' %}<section class="panel"><div class="panel-heading"><div><h2>Impor Katalog (.csv / .xlsx)</h2><p>Kolom wajib: nama_barang, stok, harga. Kolom opsional: barcode, harga_beli, harga_dus, isi_per_dus, tanggal_kedaluwarsa.</p></div></div><form method="post" action="{{ url_for('ui.impor_katalog_barang') }}" enctype="multipart/form-data" class="filter-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>File katalog<input type="file" name="catalog_file" accept=".csv,.xlsx,text/csv" required></label><button class="button primary" type="submit">Impor / Perbarui Katalog</button></form></section>{% endif %}
 <div class="two-col-layout">
   {% if current_user.role == 'admin' %}
   <section class="panel form-panel"><div class="panel-heading"><div><h2>Tambah barang</h2><p>Lengkapi informasi produk baru</p></div></div>
