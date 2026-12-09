@@ -1,4 +1,4 @@
-﻿{% extends 'base.html' %}
+{% extends 'base.html' %}
 {% block title %}Rekap penjualan{% endblock %}
 {% block content %}
 <div class="page-heading"><div><span class="eyebrow">LAPORAN</span><h1>Rekap penjualan</h1><p>Pendapatan dan status pembayaran transaksi toko.</p></div></div>
@@ -9,7 +9,7 @@
   <article class="stat-card"><div class="stat-top"><span>Total omzet</span><span class="stat-icon green">Rp</span></div><strong>Rp {{ report.total_penghasilan }}</strong><small>{{ report.dari }} sampai {{ report.sampai }}</small></article>
   <article class="stat-card"><div class="stat-top"><span>Uang masuk</span><span class="stat-icon green">Rp</span></div><strong>Rp {{ report.uang_masuk }}</strong><small>Lunas, Transfer/QRIS, dan DP Kasbon</small></article>
   <article class="stat-card"><div class="stat-top"><span>Piutang kasbon</span><span class="stat-icon amber">Rp</span></div><strong>Rp {{ report.piutang_kasbon }}</strong><small>Sisa belum lunas</small></article>
-  <article class="stat-card"><div class="stat-top"><span>Unit terjual</span><span class="stat-icon blue">Â¤</span></div><strong>{{ report.jumlah_terjual }}</strong><small>{{ report.total_transaksi }} transaksi</small></article>
+  <article class="stat-card"><div class="stat-top"><span>Unit terjual</span><span class="stat-icon blue">¤</span></div><strong>{{ report.jumlah_terjual }}</strong><small>{{ report.total_transaksi }} transaksi</small></article>
 </section>
 <section class="panel"><div class="panel-heading"><div><h2>Rincian harian</h2><p>Hari tanpa penjualan ditampilkan sebagai nol.</p></div></div><div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Transaksi</th><th>Jumlah terjual</th><th>Penghasilan</th></tr></thead><tbody>{% for row in report.harian %}<tr><td><b>{{ row.tanggal }}</b></td><td>{{ row.total_transaksi }}</td><td>{{ row.jumlah_terjual }}</td><td class="amount">Rp {{ row.total_penghasilan }}</td></tr>{% endfor %}</tbody></table></div></section>
 {% endif %}

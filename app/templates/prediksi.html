@@ -326,9 +326,11 @@
 {% block extra_scripts %}
 {% if plan %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" defer></script>
+<script id="sales-trend-data" type="application/json">{{ plan.tren_penjualan | tojson }}</script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-  const points = {{ plan.tren_penjualan | tojson }};
+  const dataEl = document.getElementById('sales-trend-data');
+  const points = dataEl ? JSON.parse(dataEl.textContent || '[]') : [];
   const canvas = document.getElementById('salesTrendChart');
   if (!canvas || !points.length || !window.Chart) return;
   new Chart(canvas, {

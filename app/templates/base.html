@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" sizes="192x192" href="/static/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
-  <title>{% block title %}Toko Warti Jaya{% endblock %} Â· Toko Warti Jaya</title>
+  <title>{% block title %}Toko Warti Jaya{% endblock %} · Toko Warti Jaya</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
   <style>
@@ -225,27 +225,27 @@
   <aside class="sidebar" id="primarySidebar">
     <div class="sidebar-header">
       <a class="brand" href="{{ url_for('ui.dashboard') }}"><span class="brand-mark">WJ</span><span>Toko <b>Warti Jaya</b><small>POS &amp; operasional</small></span></a>
-      <button type="button" class="nav-toggle" aria-label="Buka menu" aria-expanded="false" aria-controls="primaryNavigation">â˜°</button>
+      <button type="button" class="nav-toggle" aria-label="Buka menu" aria-expanded="false" aria-controls="primaryNavigation">☰</button>
     </div>
     <div class="nav-menu" id="primaryNavigation">
     <div class="nav-label">MENU UTAMA</div>
     <nav class="nav">
-      <a class="{{ 'active' if request.endpoint == 'ui.dashboard' else '' }}" href="{{ url_for('ui.dashboard') }}"><span>âŒ‚</span> Ringkasan</a>
-      <a class="{{ 'active' if request.endpoint in ['ui.barang','ui.edit_barang'] else '' }}" href="{{ url_for('ui.barang') }}"><span>â–¦</span> Barang</a>
-      <a class="{{ 'active' if request.endpoint == 'ui.transaksi' else '' }}" href="{{ url_for('ui.transaksi') }}"><span>ï¼‹</span> Transaksi</a>
-      <a class="{{ 'active' if request.endpoint == 'ui.rekap' else '' }}" href="{{ url_for('ui.rekap') }}"><span>â–¤</span> Rekap penjualan</a>
-      <a class="{{ 'active' if request.endpoint == 'ui.belanja' else '' }}" href="{{ url_for('ui.belanja') }}"><span>â–§</span> Nota belanja</a>
-      <a class="{{ 'active' if request.endpoint == 'ui.prediksi' else '' }}" href="{{ url_for('ui.prediksi') }}"><span>âŒ</span> Prediksi AI</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.dashboard' else '' }}" href="{{ url_for('ui.dashboard') }}"><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></span> Ringkasan</a>
+      <a class="{{ 'active' if request.endpoint in ['ui.barang','ui.edit_barang'] else '' }}" href="{{ url_for('ui.barang') }}"><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></span> Barang</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.transaksi' else '' }}" href="{{ url_for('ui.transaksi') }}"><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg></span> Transaksi</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.rekap' else '' }}" href="{{ url_for('ui.rekap') }}"><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span> Rekap penjualan</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.belanja' else '' }}" href="{{ url_for('ui.belanja') }}"><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span> Nota belanja</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.prediksi' else '' }}" href="{{ url_for('ui.prediksi') }}"><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg></span> Prediksi AI</a>
       {% if current_user and current_user.role == 'admin' %}
       <div class="nav-label nav-spaced">ADMINISTRASI</div>
-      <a class="{{ 'active' if request.endpoint == 'ui.pengguna' else '' }}" href="{{ url_for('ui.pengguna') }}"><span>â™™</span> Pengguna</a>
+      <a class="{{ 'active' if request.endpoint == 'ui.pengguna' else '' }}" href="{{ url_for('ui.pengguna') }}"><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span> Pengguna</a>
       {% endif %}
-      {% if current_user and current_user.role == 'admin' %}<a class="{{ 'active' if request.endpoint == 'ui.tutup_kasir' else '' }}" href="{{ url_for('ui.tutup_kasir') }}"><span>▣</span> Tutup Kasir</a>{% endif %}
+      {% if current_user and current_user.role == 'admin' %}<a class="{{ 'active' if request.endpoint == 'ui.tutup_kasir' else '' }}" href="{{ url_for('ui.tutup_kasir') }}"><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span> Tutup Kasir</a>{% endif %}
     </nav>
     <div class="sidebar-bottom">
       <div class="online"><i></i> Sistem aktif &middot; AI Siap</div>
       <div class="user-chip"><div class="avatar">{{ current_user.username[:1]|upper }}</div><div><b>{{ current_user.username }}</b><small>{{ 'Administrator' if current_user.role == 'admin' else 'Kasir' }}</small></div></div>
-      <form method="post" action="{{ url_for('ui.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout" type="submit">Keluar <span>â†—</span></button></form>
+      <form method="post" action="{{ url_for('ui.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout" type="submit">Keluar <span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></span></button></form>
     </div>
     </div>
   </aside>
@@ -258,14 +258,14 @@
         {% endwith %}
       </div>
       {% block content %}{% endblock %}
-      <footer class="footer">Toko Warti Jaya <span>Â·</span> Sistem Kasir Cerdas &amp; AI Hybrid</footer>
+      <footer class="footer">Toko Warti Jaya <span>·</span> Sistem Kasir Cerdas &amp; AI Hybrid</footer>
     </div>
   </main>
 </div>
 
 <!-- Floating AI Copilot Trigger -->
 <button id="aiCopilotFab" class="ai-fab-btn" type="button">
-  <span>âœ¨</span>
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>
   <span>Tanya AI Copilot</span>
 </button>
 
@@ -273,7 +273,7 @@
 <div id="aiCopilotModal" class="ai-drawer" style="display:none;">
   <div class="ai-drawer-header">
     <div style="display:flex; align-items:center; gap:10px;">
-      <div class="ai-avatar">âœ¨</div>
+      <div class="ai-avatar">✨</div>
       <div>
         <b style="font-size:13px; display:block;">Asisten AI Toko Warti Jaya</b>
         <small style="opacity:0.85; font-size:10px;">Asisten lokal untuk operasional toko</small>
@@ -282,10 +282,10 @@
     <button id="aiCloseBtn" class="ai-close-btn" type="button">&times;</button>
   </div>
   <div class="ai-drawer-quick">
-    <button type="button" class="ai-chip" data-prompt="Barang apa yang paling mendesak direstok hari ini?">ðŸ“¦ Stok Kritis</button>
-    <button type="button" class="ai-chip" data-prompt="Bagaimana rekap transaksi dan omzet hari ini?">ðŸ’° Rekap Hari Ini</button>
-    <button type="button" class="ai-chip" data-prompt="Apa saja produk paling laris dalam 28 hari terakhir?">ðŸ”¥ Produk Terlaris</button>
-    <button type="button" class="ai-chip" data-prompt="Berapa estimasi total modal yang dibutuhkan untuk restok?">ðŸ’µ Estimasi Modal</button>
+    <button type="button" class="ai-chip" data-prompt="Barang apa yang paling mendesak direstok hari ini?">📦 Stok Kritis</button>
+    <button type="button" class="ai-chip" data-prompt="Bagaimana rekap transaksi dan omzet hari ini?">💰 Rekap Hari Ini</button>
+    <button type="button" class="ai-chip" data-prompt="Apa saja produk paling laris dalam 28 hari terakhir?">🔥 Produk Terlaris</button>
+    <button type="button" class="ai-chip" data-prompt="Berapa estimasi total modal yang dibutuhkan untuk restok?">💵 Estimasi Modal</button>
     <button type="button" class="ai-chip" data-prompt="kasbon">Data Kasbon</button>
   </div>
   <div id="aiChatMessages" class="ai-drawer-body">
@@ -298,8 +298,8 @@
     <div class="ai-chat-actions">
       <button id="aiChatActionsBtn" class="ai-chat-actions-btn" type="button" aria-label="Aksi percakapan" aria-expanded="false">+</button>
       <div id="aiChatActionsMenu" class="ai-chat-actions-menu" hidden>
-        <button id="aiNewChatBtn" type="button"><span aria-hidden="true">âœŽ</span> Chat Baru</button>
-        <button id="aiResetChatBtn" class="danger" type="button"><span aria-hidden="true">â™²</span> Reset Riwayat Chat</button>
+        <button id="aiNewChatBtn" type="button"><span aria-hidden="true">✎</span> Chat Baru</button>
+        <button id="aiResetChatBtn" class="danger" type="button"><span aria-hidden="true">♲</span> Reset Riwayat Chat</button>
       </div>
     </div>
     <input type="text" id="aiMessageInput" placeholder="Tanyakan inventori, omzet, atau restok..." autocomplete="off" required>
