@@ -12,6 +12,39 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 
+_KEYWORD_ALIASES = {
+    'omset': 'omzet', 'utang': 'kasbon', 'hutang': 'kasbon',
+    'kadaluarsa': 'kedaluwarsa', 'expired': 'kedaluwarsa', 'exp': 'kedaluwarsa',
+    'restock': 'restok', 'profit': 'laba', 'untung': 'laba',
+}
+
+
+def normalize_query(text):
+    """Normalize casual shop-owner wording before routing or fuzzy classification."""
+    words = re.findall(r'[^\W_]+', (text or '').casefold(), flags=re.UNICODE)
+    return ' '.join(_KEYWORD_ALIASES.get(word, word) for word in words)
+
+
+_KEYWORD_ROUTES = [
+    ({'kasbon', 'piutang', 'cicilan'}, 'kasbon'),
+    ({'omzet', 'penjualan', 'rekap', 'pemasukan', 'pendapatan'}, 'omzet'),
+    ({'laba', 'rugi', 'margin'}, 'laba'),
+    ({'biaya', 'operasional', 'pengeluaran', 'belanja'}, 'biaya'),
+    ({'stok', 'kritis', 'habis', 'menipis', 'gudang'}, 'stok'),
+    ({'laris', 'terlaris', 'laku', 'favorit'}, 'laris'),
+    ({'kedaluwarsa'}, 'kedaluwarsa'),
+    ({'restok', 'prediksi', 'ramalan', 'ses'}, 'restok'),
+    ({'barang', 'produk', 'katalog', 'harga'}, 'katalog'),
+    ({'ringkasan', 'halo', 'hai', 'p', 'help', 'bantuan', 'menu'}, 'bantuan'),
+]
+
+_QUERY_PREFIXES = {
+    'cek', 'berapa', 'harga', 'stok', 'sisa', 'info', 'detail', 'data',
+    'cari', 'barang', 'produk', 'tolong', 'dong', 'jual', 'bagaimana',
+    'apa', 'apakah', 'ada', 'dari', 'yang', 'lihat', 'milik',
+}
+
+
 INTENT_KNOWLEDGE_BASE = {
     'stok_kritis': [
         "stok apa yang hampir habis",
@@ -135,7 +168,7 @@ class LocalNLUEngine:
         Returns:
             tuple: (top_intent, similarity_score)
         """
-        clean_q = user_query.strip().lower()
+        clean_q = normalize_query(user_query)
         if not clean_q:
             return 'sapaan_bantuan', 0.0
 
@@ -149,53 +182,77 @@ class LocalNLUEngine:
         return top_intent, best_score
 
     def find_mentioned_product(self, user_query, catalog_items):
-        """Extract product entity from query by fuzzy token matching against catalog."""
-        clean_q = user_query.lower()
-        best_match = None
-        best_len = 0
+        """Return the strongest single catalog match for compatibility callers."""
+        matches = self.find_matching_products(user_query, catalog_items)
+        return matches[0] if matches else None
 
+    @staticmethod
+    def _product_candidate(query):
+        words = normalize_query(query).split()
+        while words and words[0] in _QUERY_PREFIXES:
+            words.pop(0)
+        return ' '.join(words)
+
+    def find_matching_products(self, user_query, catalog_items):
+        """Find exact names/barcodes first, then case-insensitive partial matches."""
+        candidate = self._product_candidate(user_query)
+        if not candidate:
+            return []
+        catalog_items = list(catalog_items or [])
+
+        def values(item):
+            name = normalize_query(item.get('nama') or item.get('nama_barang') or '')
+            barcode = normalize_query(item.get('kode_barcode') or '')
+            return name, barcode
+
+        exact_barcode = [item for item in catalog_items if values(item)[1] == candidate]
+        if exact_barcode:
+            return exact_barcode
+        exact_name = [item for item in catalog_items if values(item)[0] == candidate]
+        if exact_name:
+            return exact_name
+
+        matches = []
         for item in catalog_items:
-            name = (item.get('nama_barang') or '').lower()
-            if not name:
+            name, barcode = values(item)
+            if candidate in name or (barcode and candidate in barcode):
+                matches.append(item)
                 continue
-
-            # Exact substring match
-            if name in clean_q and len(name) > best_len:
-                best_match = item
-                best_len = len(name)
-                continue
-
-            # Word tokens overlap
-            tokens = [t for t in re.split(r'\W+', name) if len(t) >= 3]
-            if tokens and all(t in clean_q for t in tokens) and len(name) > best_len:
-                best_match = item
-                best_len = len(name)
-
-        return best_match
+            candidate_terms = [word for word in candidate.split() if len(word) >= 2]
+            name_terms = name.split()
+            if candidate_terms and all(
+                any(term in name_word for name_word in name_terms)
+                for term in candidate_terms
+            ):
+                matches.append(item)
+        return matches
 
     def generate_response(self, user_query, store_context):
         """Synthesize natural, data-grounded Indonesian response locally."""
-        if re.search(r'\b(laba|untung|keuntungan)\b', user_query.lower()):
-            amount = store_context.get('estimasi_laba', '0.00')
-            method = store_context.get('estimasi_laba_metode', 'harga jual dikurangi harga beli')
-            if 'biaya_operasional_bulan_ini' in store_context:
-                return (f'Estimasi laba bersih Rp {amount}, setelah margin penjualan dikurangi '
-                        f'biaya operasional bulan ini Rp {store_context.get("biaya_operasional_bulan_ini", "0.00")}.')
-            return (f'Estimasi laba {method} dari penjualan tercatat adalah Rp {amount}. '
-                    'Angka ini belum termasuk biaya operasional di luar barang.')
-        catalog = store_context.get('all_items', []) or store_context.get('barang_kritis', [])
-        mentioned_product = self.find_mentioned_product(user_query, catalog)
+        normalized = normalize_query(user_query)
+        tokens = set(normalized.split())
+        route = None
+        for keywords, candidate_route in _KEYWORD_ROUTES:
+            if tokens & keywords:
+                route = candidate_route
+                break
 
-        # If a specific product was mentioned, provide its dedicated analytical dossier
-        if mentioned_product:
-            return self._build_product_dossier_response(mentioned_product, store_context)
+        catalog = (store_context.get('all_items') or store_context.get('semua_barang')
+                   or store_context.get('produk_list') or store_context.get('barang_kritis', []))
+        products = self.find_matching_products(normalized, catalog)
+        if products and (route is None or route in {'stok', 'katalog'}):
+            if len(products) == 1:
+                return self._build_product_dossier_response(products[0], store_context)
+            return self._build_product_matches_response(products)
+        if route is not None:
+            return self._route_keyword(route, store_context)
 
         # Otherwise classify intent
-        intent, score = self.classify_intent(user_query)
+        intent, score = self.classify_intent(normalized)
 
         # Fallback to general assistance if match confidence is too low
         if score < 0.18 and not any(k in user_query.lower() for k in ('halo', 'bantu', 'stok', 'omzet', 'laku', 'restok', 'beli')):
-            return self._build_help_response(store_context)
+            return self._build_not_found_response(user_query)
 
         if intent == 'stok_kritis':
             return self._build_critical_stock_response(store_context)
@@ -226,37 +283,87 @@ class LocalNLUEngine:
         else:
             return self._build_help_response(store_context)
 
+    def _route_keyword(self, route, ctx):
+        if route == 'kasbon':
+            return self._build_kasbon_response(ctx)
+        if route == 'omzet':
+            return self._build_today_sales_response(ctx)
+        if route == 'laba':
+            return self._build_profit_response(ctx)
+        if route == 'biaya':
+            return self._build_operating_cost_response(ctx)
+        if route == 'stok':
+            return self._build_critical_stock_response(ctx)
+        if route == 'laris':
+            return self._build_top_seller_response(ctx)
+        if route == 'kedaluwarsa':
+            return self._build_expiry_response(ctx)
+        if route == 'restok':
+            return self._build_restock_response(ctx)
+        if route == 'katalog':
+            return self._build_catalog_response(ctx)
+        return self._build_summary_response(ctx)
+
     # -------------------------------------------------------------------------
     # Intent Response Builders (Grounded in Database Context)
     # -------------------------------------------------------------------------
 
     def _build_product_dossier_response(self, item, ctx):
-        name = item.get('nama_barang', 'produk ini')
-        stock = item.get('stok_saat_ini', item.get('stok', 0))
-        price = item.get('harga', 0)
-        sold = item.get('total_terjual_28_hari', item.get('terjual', 0))
-        forecast = item.get('prediksi_penjualan', '-')
-        restock = item.get('rekomendasi_restock', 0)
-        runout = item.get('hari_habis_stok')
-        model = item.get('metode_peramalan', 'model lokal')
+        name = item.get('nama') or item.get('nama_barang', 'produk ini')
+        stock = int(item.get('stok_saat_ini', item.get('stok', 0)) or 0)
+        price = Decimal(str(item.get('harga_jual', item.get('harga', 0)) or 0))
+        cost = Decimal(str(item.get('harga_modal', item.get('harga_beli', 0)) or 0))
+        sold = int(item.get('total_terjual', item.get('total_terjual_28_hari', item.get('terjual', 0))) or 0)
+        forecast = item.get('prediksi_7_hari')
+        if forecast is None:
+            forecast = item.get('prediksi_penjualan_ses')
+        if forecast is None:
+            forecast = item.get('prediksi_penjualan')
+        runout = item.get('estimasi_hari_habis', item.get('hari_habis_stok'))
+        restock = item.get('saran_restok', item.get('rekomendasi_restock', 0))
+        pack_size = int(item.get('isi_per_dus') or 1)
+        stock_text = f'{stock} unit'
+        if pack_size > 1:
+            boxes, remainder = divmod(stock, pack_size)
+            stock_text += f' (setara {boxes} dus dan {remainder} unit)'
 
-        if isinstance(price, (int, float, Decimal)):
-            price_text = f'Rp {price:,.2f}'
+        lines = [
+            f'Nama Barang: {name}',
+            f'Stok Saat Ini: {stock_text}',
+            f'Harga Jual: Rp {price:.2f}',
+            f'Harga Modal: Rp {cost:.2f}',
+        ]
+        expiry = item.get('tanggal_kedaluwarsa')
+        if expiry:
+            lines.append(f'Tanggal Kedaluwarsa: {expiry}')
+        if sold == 0:
+            lines.append('Total Terjual: 0 unit. Belum ada transaksi penjualan untuk barang ini.')
         else:
-            price_text = f'Rp {price}'
-        answer = (
-            f'{name} saat ini memiliki stok {stock} unit dengan harga jual {price_text}. '
-            f'Dalam 28 hari terakhir, barang ini terjual {sold} unit dan perkiraan penjualan '
-            f'untuk tujuh hari ke depan adalah {forecast} unit berdasarkan {model}.'
-        )
+            lines.append(f'Total Terjual: {sold} unit dalam 28 hari terakhir.')
+            if forecast is not None:
+                lines.append(f'Prediksi 7 Hari (SES): {forecast} unit.')
+        if item.get('status_data_prediksi'):
+            lines.append(f"Status Data Prediksi: {item['status_data_prediksi']}.")
         if runout is not None:
-            answer += f' Dengan laju penjualan sekarang, stok diperkirakan bertahan sekitar {runout} hari.'
-        if restock and int(restock) > 0:
-            cost = item.get('estimasi_modal_restok', '0.00')
-            answer += f' Saya sarankan menambah {restock} unit dengan perkiraan biaya Rp {cost}.'
-        else:
-            answer += ' Stoknya masih cukup untuk target operasional saat ini.'
-        return answer
+            lines.append(f'Estimasi Hari Habis: {runout} hari.')
+        if restock:
+            lines.append(f'Saran Restok: {restock} unit.')
+        return '\n'.join(lines)
+
+    def _build_product_matches_response(self, items):
+        rows = []
+        for item in items:
+            name = item.get('nama') or item.get('nama_barang', 'Barang')
+            stock = item.get('stok_saat_ini', item.get('stok', 0))
+            price = Decimal(str(item.get('harga_jual', item.get('harga', 0)) or 0))
+            rows.append(f'{name} (stok {stock} unit, harga jual Rp {price:.2f})')
+        return 'Saya menemukan beberapa barang yang cocok: ' + '; '.join(rows) + '.'
+
+    def _build_not_found_response(self, query):
+        return (
+            f'Kata kunci atau barang "{query.strip()}" belum ditemukan di katalog. '
+            'Coba ketik kasbon, omzet, stok, laris, laba, kedaluwarsa, restok, atau langsung nama barang.'
+        )
 
     def _build_critical_stock_response(self, ctx):
         critical = ctx.get('barang_kritis', [])
@@ -282,12 +389,13 @@ class LocalNLUEngine:
 
     def _build_today_sales_response(self, ctx):
         date_text = ctx.get('tanggal', 'hari ini')
-        transactions = ctx.get('penjualan_hari_ini_transaksi', 0)
-        units = ctx.get('penjualan_hari_ini_unit', 0)
-        revenue = ctx.get('penjualan_hari_ini_omzet', '0')
+        transactions = ctx.get('jumlah_transaksi_hari_ini', ctx.get('penjualan_hari_ini_transaksi', 0))
+        units = ctx.get('unit_terjual_hari_ini', ctx.get('penjualan_hari_ini_unit', 0))
+        revenue = ctx.get('omzet_hari_ini', ctx.get('penjualan_hari_ini_omzet', '0'))
+        paid = ctx.get('uang_masuk_hari_ini', '0.00')
         return (
             f'Pada {date_text}, toko mencatat {transactions} transaksi dengan total {units} unit terjual. '
-            f'Omzet kotornya Rp {revenue}.'
+            f'Omzet kotornya Rp {revenue} dan uang masuk yang diterima Rp {paid}.'
         )
 
     def _build_top_seller_response(self, ctx):
@@ -378,10 +486,31 @@ class LocalNLUEngine:
 
     def _build_kasbon_response(self, ctx):
         amount = ctx.get('total_piutang_kasbon', '0.00')
-        return f'Total piutang kasbon yang belum lunas saat ini sekitar Rp {amount}. Periksa daftar transaksi untuk menagih pelanggan terkait.'
+        rows = ctx.get('daftar_kasbon', [])
+        if not rows:
+            return f'Tidak ada kasbon yang belum lunas. Total piutang kasbon saat ini Rp {amount}.'
+        details = [
+            f"Kode {row.get('kode_transaksi', '-')}, {row.get('nama_pelanggan', 'Pelanggan')}, "
+            f"Total Rp {row.get('total_belanja', '0.00')}, DP Rp {row.get('nominal_bayar', '0.00')}, "
+            f"Sisa Kasbon Rp {row.get('sisa_piutang', '0.00')}"
+            for row in rows[:8]
+        ]
+        return f'Total piutang kasbon belum lunas Rp {amount}. Rinciannya: ' + '; '.join(details) + '.'
+
+    def _build_profit_response(self, ctx):
+        if 'laba_kotor_estimasi' not in ctx and 'estimasi_laba' in ctx:
+            amount = ctx.get('estimasi_laba', '0.00')
+            method = ctx.get('estimasi_laba_metode', 'harga jual dikurangi harga beli')
+            return (f"Estimasi laba {method} dari penjualan tercatat adalah Rp {amount}. "
+                    'Angka ini belum termasuk biaya operasional di luar barang.')
+        return (
+            f"Laba kotor estimasi Rp {ctx.get('laba_kotor_estimasi', '0.00')}; "
+            f"total biaya operasional Rp {ctx.get('total_biaya_operasional', '0.00')}; "
+            f"Laba Bersih Estimasi Rp {ctx.get('laba_bersih_estimasi', '0.00')}."
+        )
 
     def _build_expiry_response(self, ctx):
-        items = ctx.get('barang_mendekati_kedaluwarsa', [])
+        items = ctx.get('barang_kedaluwarsa', ctx.get('barang_mendekati_kedaluwarsa', []))
         if not items:
             return 'Belum ada barang yang kedaluwarsa atau mendekati kedaluwarsa dalam 30 hari.'
         return 'Barang yang perlu diperiksa tanggal kedaluwarsanya: ' + ', '.join(
@@ -397,7 +526,29 @@ class LocalNLUEngine:
         ) + '.'
 
     def _build_operating_cost_response(self, ctx):
-        return f"Total biaya operasional bulan ini sekitar Rp {ctx.get('biaya_operasional_bulan_ini', '0.00')}. Nilai ini sudah dipisahkan dari margin kotor barang."
+        return (f"Total biaya operasional bulan ini Rp {ctx.get('total_biaya_operasional', ctx.get('biaya_operasional_bulan_ini', '0.00'))}; "
+                f"nota belanja bulan ini Rp {ctx.get('total_nota_belanja_bulan_ini', '0.00') }.")
+
+    def _build_catalog_response(self, ctx):
+        items = ctx.get('all_items', [])
+        if not items:
+            return 'Katalog barang belum memiliki data.'
+        rows = [f"{i.get('nama_barang', 'Barang')} (stok {i.get('stok_saat_ini', i.get('stok', 0))}, harga jual Rp {Decimal(str(i.get('harga_jual', i.get('harga', 0)) or 0)):.2f})"
+                for i in items[:10]]
+        return 'Katalog barang: ' + '; '.join(rows) + '.'
+
+    def _build_restock_response(self, ctx):
+        items = [i for i in ctx.get('all_items', []) if int(i.get('rekomendasi_restock') or 0) > 0]
+        if not items:
+            return 'Belum ada rekomendasi restok prioritas dari perkiraan SES dan stok saat ini.'
+        rows = [f"{i['nama_barang']} tambah {i.get('rekomendasi_restock')} unit (stok {i.get('stok_saat_ini')}, metode {i.get('metode_peramalan', 'SES')})"
+                for i in items[:6]]
+        return 'Rekomendasi restok prioritas: ' + '; '.join(rows) + '.'
+
+    def _build_summary_response(self, ctx):
+        return (f"Ringkasan toko hari ini: omzet Rp {ctx.get('omzet_hari_ini', '0.00')}, "
+                f"{ctx.get('jumlah_transaksi_hari_ini', 0)} transaksi, {ctx.get('total_barang', 0)} jenis barang. "
+                'Ketik satu kata: kasbon, omzet, stok, laris, laba, kedaluwarsa, atau restok.')
 
     def _build_help_response(self, ctx):
         count = ctx.get('total_barang', 0)

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Struk {{ 'TRX-' ~ header.id }}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 12px; color: #111; background: #fff; font: 12px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .receipt { width: {{ paper }}; max-width: 100%; margin: auto; }
+    h1, p { margin: 0; text-align: center; }
+    h1 { font-size: 16px; }
+    .center { text-align: center; }
+    .rule { border-top: 1px dashed #222; margin: 8px 0; }
+    .meta { display: flex; justify-content: space-between; gap: 8px; }
+    .line { margin: 5px 0; }
+    .amount { display: flex; justify-content: space-between; gap: 8px; }
+    .total { font-weight: 700; font-size: 14px; }
+    .actions { margin: 12px auto; display: flex; justify-content: center; gap: 8px; font: 14px sans-serif; }
+    button { padding: 8px 12px; }
+    @media print {
+      @page { size: {{ paper }} auto; margin: 2mm; }
+      body { padding: 0; width: {{ paper }}; }
+      .receipt { width: 100%; max-width: none; }
+      .actions { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="receipt">
+    <h1>Toko Warti Jaya</h1>
+    <p>Terima kasih telah berbelanja</p>
+    <div class="rule"></div>
+    <div class="meta"><span>Kode</span><span>TRX-{{ header.id }}</span></div>
+    <div class="meta"><span>Tanggal</span><span>{{ header.dibuat_pada.strftime('%d-%m-%Y %H:%M') }}</span></div>
+    {% if header.nama_pelanggan %}<div class="meta"><span>Pelanggan</span><span>{{ header.nama_pelanggan }}</span></div>{% endif %}
+    <div class="rule"></div>
+    {% for line in lines %}
+      <div class="line">{{ line.nama }}</div>
+      <div class="amount"><span>{{ line.qty }} x Rp {{ '%.2f'|format(line.harga) }}</span><span>Rp {{ '%.2f'|format(line.subtotal) }}</span></div>
+    {% endfor %}
+    <div class="rule"></div>
+    <div class="amount total"><span>Total</span><span>Rp {{ '%.2f'|format(total) }}</span></div>
+    <div class="amount"><span>Uang dibayar</span><span>Rp {{ '%.2f'|format(paid) }}</span></div>
+    {% if header.status_bayar == 'kasbon' %}
+      <div class="amount"><span>Sisa kasbon</span><span>Rp {{ '%.2f'|format(balance) }}</span></div>
+      <p><b>STATUS: KASBON</b></p>
+    {% else %}
+      <div class="amount"><span>Kembalian</span><span>Rp {{ '%.2f'|format(change) }}</span></div>
+      <p><b>STATUS: LUNAS</b></p>
+    {% endif %}
+    <div class="rule"></div><p>Simpan struk ini sebagai bukti transaksi.</p>
+  </main>
+  <div class="actions"><button onclick="window.print()">Cetak</button><button onclick="window.close()">Tutup</button></div>
+  {% if auto_print %}<script>window.addEventListener('load', () => window.print());</script>{% endif %}
+</body>
+</html>

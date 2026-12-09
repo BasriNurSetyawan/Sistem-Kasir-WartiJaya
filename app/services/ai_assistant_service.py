@@ -68,16 +68,59 @@ def get_live_store_context():
     all_items = barang_repository.list_all_items()
     report_today = rekap_service.daily_report(today, today)
     profit, profit_method = estimate_lifetime_profit(all_items)
-    from app.models import BiayaOperasional, DetailTransaksi, TransaksiHeader
+    from app.models import BiayaOperasional, DetailTransaksi, RekapBelanja, Transaksi, TransaksiHeader
     from app.services.biaya_service import total_costs
+    from sqlalchemy.orm import joinedload
+
     month_start = today.replace(day=1)
     monthly_cost = total_costs(month_start, today)
     receivable = db.session.query(func.coalesce(func.sum(TransaksiHeader.sisa_piutang), 0)).filter(
-        TransaksiHeader.status_bayar == 'kasbon'
+        TransaksiHeader.status_bayar == 'kasbon', TransaksiHeader.sisa_piutang > 0
     ).scalar()
+
+    kasbon_rows = db.session.query(TransaksiHeader).options(
+        joinedload(TransaksiHeader.detail)
+    ).filter(
+        TransaksiHeader.status_bayar == 'kasbon', TransaksiHeader.sisa_piutang > 0
+    ).order_by(TransaksiHeader.tanggal.desc(), TransaksiHeader.id.desc()).all()
+    daftar_kasbon = []
+    for header in kasbon_rows:
+        total = sum((Decimal(str(line.harga_satuan)) * line.jumlah_terjual
+                     for line in header.detail), Decimal('0.00'))
+        daftar_kasbon.append({
+            'kode_transaksi': header.client_key or f'TRX-{header.id}',
+            'tanggal': header.tanggal.isoformat(),
+            'nama_pelanggan': header.nama_pelanggan or 'Pelanggan',
+            'total_belanja': f'{total:.2f}',
+            'nominal_bayar': f'{Decimal(str(header.nominal_bayar or 0)):.2f}',
+            'sisa_piutang': f'{Decimal(str(header.sisa_piutang or 0)):.2f}',
+        })
+
     expiry = [item for item in all_items if item.tanggal_kedaluwarsa and
               (item.tanggal_kedaluwarsa - today).days <= 30]
     highest_margin = sorted(all_items, key=lambda item: (item.harga or 0) - (item.harga_beli or 0), reverse=True)[:5]
+
+    receipt_cost = db.session.query(func.coalesce(func.sum(RekapBelanja.total), 0)).filter(
+        RekapBelanja.tanggal_acuan >= month_start, RekapBelanja.tanggal_acuan <= today
+    ).scalar()
+    total_receipt_cost = Decimal(str(receipt_cost or 0))
+    operational_cost = Decimal(str(monthly_cost))
+    gross_profit = Decimal(str(profit)) + total_costs()
+
+    detail_sales = db.session.query(
+        DetailTransaksi.barang_id,
+        func.sum(DetailTransaksi.jumlah_terjual).label('unit'),
+    ).join(TransaksiHeader).filter(
+        TransaksiHeader.tanggal >= today - timedelta(days=27),
+        TransaksiHeader.tanggal <= today,
+    ).group_by(DetailTransaksi.barang_id).all()
+    legacy_sales = db.session.query(
+        Transaksi.barang_id, func.sum(Transaksi.jumlah_terjual).label('unit')
+    ).filter(Transaksi.tanggal >= today - timedelta(days=27), Transaksi.tanggal <= today) \
+     .group_by(Transaksi.barang_id).all()
+    sold_by_item = {}
+    for row in [*detail_sales, *legacy_sales]:
+        sold_by_item[row.barang_id] = sold_by_item.get(row.barang_id, 0) + int(row.unit or 0)
 
     # Restock plan with empirical accuracy metrics
     plan = prediksi_service.restock_plan(today)
@@ -88,6 +131,45 @@ def get_live_store_context():
         key=lambda b: b.get('total_terjual_28_hari', 0),
         reverse=True,
     )
+
+    forecast_by_id = {row['barang_id']: row for row in plan.get('barang', [])}
+    all_item_context = []
+    for item in all_items:
+        forecast_row = forecast_by_id.get(item.id, {})
+        price = float(getattr(item, 'harga_jual', None) or item.harga or 0)
+        minimum_stock = getattr(item, 'batas_minimum', None)
+        item_context = {
+            **forecast_row,
+            'id': item.id,
+            'barang_id': item.id,
+            'nama': item.nama_barang,
+            'nama_barang': item.nama_barang,
+            'kode_barcode': item.kode_barcode,
+            'stok': item.stok,
+            'stok_saat_ini': item.stok,
+            'harga_jual': price,
+            'harga': price,
+            'harga_modal': float(item.harga_beli or 0),
+            'isi_per_dus': item.isi_per_dus,
+            'batas_minimum': minimum_stock,
+            'total_terjual_28_hari': sold_by_item.get(item.id, 0),
+            'total_terjual': sold_by_item.get(item.id, 0),
+            'prediksi_7_hari': (forecast_row.get('prediksi_penjualan_ses_diredam')
+                                or forecast_row.get('prediksi_penjualan')),
+            'status_data_prediksi': forecast_row.get('status_data_label', 'Data Awal (< 7 hari)'),
+            'estimasi_hari_habis': forecast_row.get('hari_habis_stok'),
+            'saran_restok': forecast_row.get('rekomendasi_restock'),
+            'tanggal_kedaluwarsa': item.tanggal_kedaluwarsa.isoformat() if item.tanggal_kedaluwarsa else None,
+        }
+        all_item_context.append(item_context)
+    critical_items = [
+        row for row in all_item_context
+        if row['stok_saat_ini'] <= 5 or (
+            row.get('batas_minimum') is not None
+            and row['stok_saat_ini'] <= row['batas_minimum']
+        )
+    ]
+    top_sellers = sorted(all_item_context, key=lambda row: row['total_terjual_28_hari'], reverse=True)
 
     # Clustering information
     clustering_data = get_product_clustering_data()
@@ -103,16 +185,27 @@ def get_live_store_context():
         'penjualan_hari_ini_transaksi': report_today.get('total_transaksi', 0),
         'penjualan_hari_ini_unit': report_today.get('jumlah_terjual', 0),
         'penjualan_hari_ini_omzet': report_today.get('total_penghasilan', '0.00'),
+        'omzet_hari_ini': report_today.get('total_penghasilan', '0.00'),
+        'uang_masuk_hari_ini': report_today.get('uang_masuk', '0.00'),
+        'jumlah_transaksi_hari_ini': report_today.get('total_transaksi', 0),
+        'unit_terjual_hari_ini': report_today.get('jumlah_terjual', 0),
         'estimasi_laba': f'{profit:.2f}',
         'estimasi_laba_metode': profit_method,
+        'laba_kotor_estimasi': f'{gross_profit:.2f}',
+        'total_biaya_operasional': f'{operational_cost:.2f}',
+        'total_nota_belanja_bulan_ini': f'{total_receipt_cost:.2f}',
+        'laba_bersih_estimasi': f'{(gross_profit - operational_cost):.2f}',
         'total_piutang_kasbon': f'{Decimal(str(receivable)):.2f}',
+        'daftar_kasbon': daftar_kasbon,
         'biaya_operasional_bulan_ini': f'{monthly_cost:.2f}',
-        'barang_mendekati_kedaluwarsa': [{'nama_barang': item.nama_barang, 'tanggal': item.tanggal_kedaluwarsa.isoformat()} for item in expiry[:10]],
-        'margin_tertinggi': [{'nama_barang': item.nama_barang, 'margin': f'{(item.harga or 0) - (item.harga_beli or 0):.2f}'} for item in highest_margin],
+        'barang_mendekati_kedaluwarsa': [{'nama_barang': item.nama_barang, 'tanggal': item.tanggal_kedaluwarsa.isoformat(), 'harga_jual': float(getattr(item, 'harga_jual', None) or item.harga or 0), 'harga': float(getattr(item, 'harga_jual', None) or item.harga or 0)} for item in expiry[:10]],
+        'barang_kedaluwarsa': [{'nama_barang': item.nama_barang, 'tanggal': item.tanggal_kedaluwarsa.isoformat(), 'stok': item.stok, 'harga_jual': float(getattr(item, 'harga_jual', None) or item.harga or 0), 'harga': float(getattr(item, 'harga_jual', None) or item.harga or 0)} for item in expiry],
+        'margin_tertinggi': [{'nama_barang': item.nama_barang, 'margin': f'{(item.harga or 0) - (item.harga_beli or 0):.2f}', 'harga_jual': float(getattr(item, 'harga_jual', None) or item.harga or 0), 'harga': float(getattr(item, 'harga_jual', None) or item.harga or 0)} for item in highest_margin],
         'total_barang_restok': plan.get('jumlah_barang_direstok', 0),
         'estimasi_biaya_restok': plan.get('total_anggaran_restok_formatted', '0.00'),
-        'barang_kritis': plan.get('barang_kritis', [])[:10],
-        'barang_dead_stock': plan.get('barang_dead_stock', [])[:10],
+        'barang_kritis': critical_items[:10],
+        'stok_kritis': critical_items,
+        'barang_dead_stock': [row for row in all_item_context if row['stok_saat_ini'] > 0 and row['total_terjual_28_hari'] == 0][:10],
         'mape_gabungan': plan.get('mape_gabungan'),
         'mae_gabungan': plan.get('mae_gabungan'),
         'rmse_gabungan': plan.get('rmse_gabungan'),
@@ -120,14 +213,21 @@ def get_live_store_context():
         'jumlah_fallback_ses': plan.get('jumlah_fallback_ses', 0),
         'clustering_info': clustering_data,
         'popular_pairs': basket_results.get('pasangan_populer', []),
-        'all_items': plan.get('barang', []),
+        'all_items': all_item_context,
+        'semua_barang': all_item_context,
+        'produk_list': all_item_context,
+        'produk_terlaris': top_sellers[:8],
+        'status_data_prediksi': [
+            {'nama_barang': row['nama_barang'], 'status': row.get('status_data_label')}
+            for row in all_item_context
+        ],
         'top_seller': [
             {
                 'nama_barang': item['nama_barang'],
                 'terjual': item['total_terjual_28_hari'],
                 'stok': item['stok_saat_ini'],
             }
-            for item in top_items[:8] if item.get('total_terjual_28_hari', 0) > 0
+            for item in top_sellers[:8] if item.get('total_terjual_28_hari', 0) > 0
         ],
     }
 

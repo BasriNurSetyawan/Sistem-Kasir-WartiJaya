@@ -5,6 +5,8 @@
   const listbox = document.getElementById('product-suggestions');
   const status = document.getElementById('product-search-status');
   const details = document.getElementById('selected-product-details');
+  const unitWrap = document.getElementById('sale-unit-wrap');
+  const unitSelect = document.getElementById('sale-unit');
   const quantityInput = document.getElementById('product-quantity');
   const addButton = document.getElementById('add-to-cart');
   const cartLines = document.getElementById('cart-lines');
@@ -35,7 +37,7 @@
 
   const updateCashierSummary = () => {
     const itemCount = cart.size;
-    const unitCount = [...cart.values()].reduce((total, line) => total + Number(line.jumlah_terjual), 0);
+    const unitCount = [...cart.values()].reduce((total, line) => total + Number(line.jumlah_terjual) * line.pack_size, 0);
     const total = calculateCartTotal();
     const paid = Number(paidInput?.value || 0);
     summaryItemCount.textContent = `${itemCount} item (${unitCount} unit)`;
@@ -86,6 +88,13 @@
     status.textContent = 'Barang berhasil dipilih.';
     details.textContent = `${item.nama_barang} · stok ${item.stok} unit · harga Rp ${Number(item.harga).toLocaleString('id-ID')}`;
     details.hidden = false;
+    unitSelect.replaceChildren(new Option('Eceran (1 pcs)', 'eceran'));
+    if (Number(item.isi_per_dus) > 1) {
+      unitSelect.add(new Option(`Dus/Slop (${item.isi_per_dus} pcs)`, 'dus'));
+      unitWrap.hidden = false;
+    } else {
+      unitWrap.hidden = true;
+    }
     closeList();
   };
 
@@ -212,15 +221,15 @@
       decrease.className = increase.className = 'quantity-stepper';
       decrease.textContent = '−';
       increase.textContent = '+';
-      quantityLabel.textContent = `${line.jumlah_terjual} unit`;
+      quantityLabel.textContent = `${line.jumlah_terjual} ${line.satuan === 'dus' ? 'dus' : 'unit'}`;
       decrease.disabled = line.jumlah_terjual <= 1;
-      increase.disabled = line.jumlah_terjual >= line.stok;
+      increase.disabled = line.jumlah_terjual >= Math.floor(line.stok / line.pack_size);
       decrease.addEventListener('click', () => {
         line.jumlah_terjual -= 1;
         renderCart();
       });
       increase.addEventListener('click', () => {
-        if (line.jumlah_terjual < line.stok) line.jumlah_terjual += 1;
+        if (line.jumlah_terjual < Math.floor(line.stok / line.pack_size)) line.jumlah_terjual += 1;
         renderCart();
       });
       quantityControls.append(decrease, quantityLabel, increase);
@@ -249,7 +258,8 @@
     }
     cartPayload.value = JSON.stringify([...cart.values()].map((line) => ({
       barang_id: line.barang_id,
-      jumlah_terjual: line.jumlah_terjual
+      jumlah_terjual: line.jumlah_terjual,
+      satuan: line.satuan,
     })));
     updateCashierSummary();
     updateCrossSell();
@@ -260,7 +270,7 @@
 
   const updateCrossSell = async () => {
     if (!crossSellContainer || !crossSellItems) return;
-    const itemIds = [...cart.keys()];
+    const itemIds = [...new Set([...cart.values()].map(line => line.barang_id))];
     if (!itemIds.length) {
       crossSellContainer.style.display = 'none';
       return;
@@ -311,19 +321,28 @@
       quantityInput.reportValidity();
       return;
     }
-    const existing = cart.get(item.id)?.jumlah_terjual || 0;
-    if (existing + quantity > item.stok) {
+    const satuan = unitSelect.value;
+    const packSize = satuan === 'dus' ? Number(item.isi_per_dus) : 1;
+    const cartKey = `${item.id}:${satuan}`;
+    const existing = cart.get(cartKey)?.jumlah_terjual || 0;
+    if (existing + quantity > Math.floor(item.stok / packSize)) {
       quantityInput.setCustomValidity(`Jumlah pada keranjang melebihi stok ${item.stok} unit.`);
       quantityInput.reportValidity();
       return;
     }
     quantityInput.setCustomValidity('');
-    cart.set(item.id, {
+    const salePrice = satuan === 'dus'
+      ? (Number(item.harga_dus) > 0 ? Number(item.harga_dus) : Number(item.harga) * packSize)
+      : Number(item.harga);
+    cart.set(cartKey, {
+      cart_key: cartKey,
       barang_id: item.id,
       nama_barang: item.nama_barang,
-      harga: Number(item.harga),
+      harga: salePrice,
       stok: Number(item.stok),
-      jumlah_terjual: existing + quantity
+      jumlah_terjual: existing + quantity,
+      satuan,
+      pack_size: packSize,
     });
     renderCart();
     selectedId.value = '';
@@ -415,7 +434,7 @@
     submitButton.textContent = 'Menyimpan transaksi...';
     showAppNotification('info', 'Menyimpan transaksi...');
     const pending = { client_key: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      items: [...cart.values()].map(line => ({ barang_id: line.barang_id, jumlah_terjual: line.jumlah_terjual })),
+      items: [...cart.values()].map(line => ({ barang_id: line.barang_id, jumlah_terjual: line.jumlah_terjual, satuan: line.satuan })),
       tanggal: form.querySelector('[name="tanggal"]').value, nomor_wa: waInput.value.trim(), bayar: paidInput.value || '',
       status_bayar: paymentStatusInput.value, nama_pelanggan: customerInput.value.trim(),
       nominal_bayar: paidInput.value || '', bayar: paidInput.value || '' };

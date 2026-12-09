@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import db
 from app.repositories import barang_repository, transaksi_repository
 from algorithm.ml_forecast import MIN_ML_HISTORY_DAYS, peramalkan_random_forest
+from algorithm.ses import compare_alpha_candidates
 from algorithm.retail_optimizer import calculate_restock_priority
 from app.services.peramalan_penjualan import (
     MIN_ALPHA_TUNING_DAYS,
@@ -80,6 +81,7 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
             'estimasi_modal_restok': '0.00',
             '_estimasi_modal_raw': Decimal('0.00'),
             'status_data': 'tanpa_histori',
+            'status_data_label': 'Data Awal (< 7 hari)',
             'alasan_rekomendasi': 'Tidak ada penjualan dalam 120 hari; periksa pencatatan dan barang secara manual.',
             'histori_terbatas': True,
             'status': 'tanpa_data_terbaru',
@@ -117,10 +119,14 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
             'alasan': 'Kandidat ML mengalami kegagalan; sistem memakai SES dan mencatat detail pada log aplikasi.',
         }
     selected = ml if ml['tersedia'] else ses
-    forecast_units = selected['prediksi_periode']
-    buffer_units = selected['buffer_adaptif']
+    age_since_first_sale = max((today - observed_start).days + 1, 1)
+    cold_start = age_since_first_sale < 7
+    dampening = Decimal(min(age_since_first_sale, 7)) / Decimal(7) if cold_start else Decimal('1')
+    forecast_units = math.ceil(Decimal(selected['prediksi_periode']) * dampening)
+    forecast_daily = selected['prediksi_harian'] * dampening
+    buffer_units = math.ceil(selected['buffer_adaptif'] * dampening)
     safety_units = math.ceil(forecast_units * safety_buffer_percent / 100)
-    lead_time_demand = ses['prediksi_lead_time']
+    lead_time_demand = math.ceil(Decimal(ses['prediksi_lead_time']) * dampening)
     reorder_point = lead_time_demand + buffer_units + safety_units
     target_stock = max(forecast_units + buffer_units + safety_units, reorder_point)
     restock_units = max(0, target_stock - item.stok)
@@ -162,8 +168,8 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
         )
 
     stock_cover = (
-        Decimal(item.stok) / selected['prediksi_harian']
-        if selected['prediksi_harian'] > 0 else None
+        Decimal(item.stok) / Decimal(str(forecast_daily))
+        if forecast_daily > 0 else None
     )
     total_28_days = sum(
         quantity for sale_date, quantity in daily_sales.items()
@@ -202,9 +208,9 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
     )
     priority_info = calculate_restock_priority(
         item.stok,
-        selected['prediksi_harian'],
+        forecast_daily,
         restock_units,
-        item.harga,
+        item.harga_beli if Decimal(str(item.harga_beli or 0)) > 0 else item.harga,
         total_28_days,
     )
     return {
@@ -214,9 +220,12 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
         'total_terjual_28_hari': total_28_days,
         'total_terjual_120_hari': sum(daily_sales.values()),
         'hari_histori': days_observed,
+        'hari_sejak_transaksi_pertama': age_since_first_sale,
+        'faktor_redaman_cold_start': f'{dampening:.2f}',
         'rata_rata_harian': f"{Decimal(sum(daily_values)) / Decimal(len(daily_values)):.2f}",
         'prediksi_harian_ses': f"{ses['prediksi_harian']:.2f}",
         'prediksi_penjualan_ses': ses['prediksi_periode'],
+        'prediksi_penjualan_ses_diredam': math.ceil(ses['prediksi_periode'] * dampening),
         'prediksi_penjualan_ml': ml.get('prediksi_periode') if ml['tersedia'] else None,
         'prediksi_penjualan': forecast_units,
         'metode_peramalan': model_label,
@@ -275,6 +284,7 @@ def _item_forecast(item, daily_sales, history_start, today, safety_buffer_percen
         'estimasi_modal_restok': f"{priority_info['estimasi_modal_restok']:.2f}",
         '_estimasi_modal_raw': priority_info['estimasi_modal_restok'],
         'status_data': data_status,
+        'status_data_label': 'Data Awal (< 7 hari)' if cold_start else 'Data Stabil (>= 7 hari)',
         'alasan_rekomendasi': decision_reason,
         'histori_terbatas': data_status != 'backtest_tersedia',
         'status': 'perlu_restock' if restock_units > 0 else 'stok_cukup',
@@ -329,6 +339,16 @@ def restock_plan(today, safety_buffer_percent=0, *, lead_time_days=1,
         )
         for item in items
     ]
+    alpha_comparison = {}
+    for alpha in ('0.2', '0.5', '0.8'):
+        rows = [compare_alpha_candidates(list(values.values()))[alpha]
+                for values in daily_by_item.values() if len(values) >= MIN_BACKTEST_TRAINING_DAYS + FORECAST_HORIZON_DAYS]
+        for metric in ('MAPE', 'MAE', 'RMSE'):
+            numbers = [Decimal(row[metric]) for row in rows if row[metric] is not None]
+            alpha_comparison.setdefault(alpha, {})[metric] = (
+                f'{sum(numbers) / len(numbers):.2f}' if numbers else None
+            )
+        alpha_comparison[alpha]['produk_diuji'] = len(rows)
     def _sort_key(row):
         tier = row.get('tier_prioritas', '')
         tier_rank = 0 if tier == 'P1_KRITIS' else 1 if tier == 'P2_TINGGI' else 2 if tier == 'P3_SEDANG' else 4 if tier == 'P5_DEAD_STOCK' else 3
@@ -371,6 +391,18 @@ def restock_plan(today, safety_buffer_percent=0, *, lead_time_days=1,
         row.pop('_mae_raw', None)
         row.pop('_rmse_raw', None)
         row.pop('_estimasi_modal_raw', None)
+    trend_points = []
+    trend_days = [today - timedelta(days=offset) for offset in range(27, -1, -1)]
+    trend_values = [daily_totals.get(day, 0) for day in trend_days]
+    level = Decimal(trend_values[0]) if trend_values else Decimal('0')
+    alpha = Decimal('0.30')
+    for index, (day, actual) in enumerate(zip(trend_days, trend_values)):
+        predicted = level if index else Decimal(actual)
+        trend_points.append({
+            'tanggal': day.isoformat(), 'unit': actual,
+            'prediksi_ses': float(predicted),
+        })
+        level = alpha * Decimal(actual) + (Decimal('1') - alpha) * level
     return {
         'metode': 'Random Forest Regressor dibandingkan dengan SES melalui backtest berurutan waktu; SES digunakan bila ML tidak cukup data atau tidak lebih baik',
         'persentase_safety_stock': safety_buffer_percent,
@@ -413,13 +445,8 @@ def restock_plan(today, safety_buffer_percent=0, *, lead_time_days=1,
         'rmse_gabungan': rmse_gabungan,
         'jumlah_sampel_mape': mape_samples,
         'jumlah_data_uji_nol': zero_actual_samples,
-        'tren_penjualan': [
-            {
-                'tanggal': (today - timedelta(days=offset)).isoformat(),
-                'unit': daily_totals.get(today - timedelta(days=offset), 0),
-            }
-            for offset in range(27, -1, -1)
-        ],
+        'perbandingan_alpha': alpha_comparison,
+        'tren_penjualan': trend_points,
         'total_prediksi_penjualan': sum(int(row['prediksi_penjualan'] or 0) for row in recommendations),
         'total_unit_restock': sum(int(row['rekomendasi_restock'] or 0) for row in recommendations),
         'barang': recommendations,

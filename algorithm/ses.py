@@ -11,6 +11,34 @@ MIN_ALPHA_TUNING_DAYS = 7
 MIN_BUFFER_BACKTEST_WINDOWS = 7
 UNDERFORECAST_BUFFER_PERCENTILE = Decimal('0.75')
 DEFAULT_ALPHA = Decimal('0.30')
+THESIS_ALPHA_CANDIDATES = (Decimal('0.2'), Decimal('0.5'), Decimal('0.8'))
+
+
+def compare_alpha_candidates(series, horizon=7):
+    """Rolling-origin comparison for the three fixed thesis alpha values."""
+    _validate_series(series)
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon <= 0:
+        raise ValueError('horizon harus berupa bilangan bulat positif.')
+    result = {}
+    for alpha in THESIS_ALPHA_CANDIDATES:
+        errors = []
+        for origin in range(MIN_BACKTEST_TRAINING_DAYS, len(series) - horizon + 1):
+            level = _fit_level(series[:origin], alpha)
+            actual = sum(series[origin:origin + horizon])
+            errors.append((actual, level * horizon))
+        if errors:
+            mae = sum(abs(Decimal(actual) - pred) for actual, pred in errors) / len(errors)
+            mse = sum((Decimal(actual) - pred) ** 2 for actual, pred in errors) / len(errors)
+            mape, _ = _mape_percent(errors)
+            result[str(alpha)] = {
+                'MAPE': f'{mape:.2f}' if mape is not None else None,
+                'MAE': f'{mae:.2f}',
+                'RMSE': f'{Decimal(str(round(math.sqrt(float(mse)), 4))):.2f}',
+                'jendela_uji': len(errors),
+            }
+        else:
+            result[str(alpha)] = {'MAPE': None, 'MAE': None, 'RMSE': None, 'jendela_uji': 0}
+    return result
 
 
 def proyeksikan_permintaan(penjualan_harian, jumlah_hari):

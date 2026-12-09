@@ -5,9 +5,18 @@ from algorithm.ml_forecast import (
     _weekly_origins,
     peramalkan_random_forest,
 )
+from algorithm.ses import compare_alpha_candidates
 
 
 class RandomForestForecastTestCase(unittest.TestCase):
+    def test_thesis_alpha_comparison_reports_all_requested_metrics(self):
+        result = compare_alpha_candidates([2, 3, 1, 5, 2, 4, 3, 6, 4, 7, 5, 8, 6, 9, 5, 7, 8, 6, 9, 7, 10], 7)
+        self.assertEqual(set(result), {'0.2', '0.5', '0.8'})
+        for row in result.values():
+            self.assertIsNotNone(row['MAPE'])
+            self.assertIsNotNone(row['MAE'])
+            self.assertIsNotNone(row['RMSE'])
+
     def test_short_history_returns_explicit_ses_fallback(self):
         result = peramalkan_random_forest([2, 3, 4] * 10, 7)
         self.assertFalse(result['tersedia'])

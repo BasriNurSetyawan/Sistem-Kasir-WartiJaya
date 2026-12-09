@@ -12,8 +12,10 @@ from werkzeug.security import generate_password_hash
 from app import create_app, db
 from app.models import (
     AuditLog, Barang, DetailTransaksi, IdempotencyRecord, Pengguna,
-    StockAdjustment, TransaksiHeader,
+    StockAdjustment, Transaksi, TransaksiHeader,
 )
+from app.services import barang_service
+from app.services import transaksi_service, belanja_service, stock_service
 
 
 @pytest.fixture
@@ -134,6 +136,56 @@ def test_non_sqlite_backup_returns_controlled_json(store):
             response = client.get('/admin/backup')
     assert response.status_code == 501
     assert response.is_json
+
+
+def test_catalog_normalization_soft_delete_and_security_headers(store):
+    app, ids, _ = store
+    client = app.test_client()
+    response = client.get('/login')
+    assert response.headers['X-Frame-Options'] == 'DENY'
+    assert response.headers['X-Content-Type-Options'] == 'nosniff'
+    with app.app_context():
+        with pytest.raises(ValueError, match='Nama barang sudah terdaftar'):
+            barang_service.create_item({'nama_barang': '  ITEM   RELIABILITAS ', 'stok': 2,
+                                        'harga': Decimal('2.00')})
+        db.session.add(Transaksi(barang_id=ids['item'], jumlah_terjual=1,
+                                 harga_satuan=Decimal('12.00'), tanggal=date.today()))
+        db.session.commit()
+        assert barang_service.delete_item(ids['item'], user_id=ids['admin'])
+        archived = db.session.get(Barang, ids['item'])
+        assert archived is not None and archived.is_active is False
+
+
+def test_kasbon_return_offsets_debt_and_pack_sale_and_purchase_note(store):
+    app, ids, _ = store
+    with app.app_context():
+        item = db.session.get(Barang, ids['item'])
+        item.isi_per_dus = 4
+        item.harga_dus = Decimal('40.00')
+        remaining, header_id = transaksi_service.record_sale_batch(
+            [{'barang_id': item.id, 'jumlah_terjual': 2, 'satuan': 'dus'}],
+            date.today(), return_header=True, status_bayar='kasbon',
+            nama_pelanggan='Pelanggan Tetap', nominal_bayar=Decimal('0'),
+        )
+        assert remaining[item.id] == 12
+        assert db.session.get(Barang, item.id).stok == 12
+        first = transaksi_service.record_return(
+            header_id, item.id, 1, 'refund', 'layak_jual', 'Salah beli',
+        )
+        header = db.session.get(TransaksiHeader, header_id)
+        assert first.piutang_dipotong == Decimal('10.00')
+        assert header.sisa_piutang == Decimal('70.00')
+        assert header.status_bayar == 'kasbon'
+        assert db.session.get(Barang, item.id).stok == 13
+        belanja_service.record_purchase_note(
+            'Pemasok', date.today(), 'Item Reliabilitas', 3, '8.50',
+            item_id=item.id, user_id=ids['admin'],
+        )
+        item = db.session.get(Barang, item.id)
+        assert item.stok == 16 and item.harga_beli == Decimal('8.50')
+        stock_service.adjust_stock_count(item.id, 17, 'Stok opname', ids['admin'])
+        assert db.session.get(Barang, item.id).stok == 17
+        assert AuditLog.query.filter_by(operasi='stok_opname_diperbarui').count() == 1
 
 
 def test_stock_receipt_cancel_duplicate_negative_guard_and_audit(store):

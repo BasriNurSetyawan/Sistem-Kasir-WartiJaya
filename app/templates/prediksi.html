@@ -98,6 +98,13 @@
 {% endif %}
 
 <section class="panel">
+  <div class="panel-heading"><div><h2>Perbandingan SES</h2><p>Evaluasi rolling-origin untuk horizon 7 hari dengan tiga nilai alpha tetap.</p></div></div>
+  <div class="table-wrap"><table><thead><tr><th>Alpha</th><th>MAPE</th><th>MAE (unit)</th><th>RMSE (unit)</th><th>Produk diuji</th></tr></thead><tbody>
+  {% for alpha, metrics in plan.perbandingan_alpha.items() %}<tr><td>{{ alpha }}</td><td>{{ metrics.MAPE or '—' }}</td><td>{{ metrics.MAE or '—' }}</td><td>{{ metrics.RMSE or '—' }}</td><td>{{ metrics.produk_diuji }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+
+<section class="panel">
   <div class="panel-heading">
     <div>
       <h2>Tren Penjualan Tercatat (28 Hari Terakhir)</h2>
@@ -159,6 +166,7 @@
           <td>{{ row.total_terjual_28_hari }} unit</td>
           <td>
             {{ row.metode_peramalan }}
+            <br><small class="muted">{{ row.status_data_label }}</small>
             <br><small class="muted">{{ row.alasan_pemilihan_model }}</small>
           </td>
           <td>
@@ -328,13 +336,21 @@ document.addEventListener('DOMContentLoaded', function () {
     data: {
       labels: points.map(point => point.tanggal),
       datasets: [{
-        label: 'Unit terjual',
+        label: 'Aktual',
         data: points.map(point => point.unit),
         borderColor: '#13866c',
         backgroundColor: 'rgba(19, 134, 108, 0.12)',
         fill: true,
         tension: 0.25,
         pointRadius: 3
+      }, {
+        label: 'Prediksi SES (one-step)',
+        data: points.map(point => point.prediksi_ses),
+        borderColor: '#f59e0b',
+        backgroundColor: 'transparent',
+        fill: false,
+        tension: 0.25,
+        pointRadius: 2
       }]
     },
     options: {

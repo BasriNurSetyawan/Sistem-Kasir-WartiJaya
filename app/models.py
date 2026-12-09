@@ -1,5 +1,5 @@
 from app import db
-from app.business_time import business_today
+from app.business_time import business_now, business_today
 from datetime import datetime, timezone
 
 class Barang(db.Model):
@@ -9,9 +9,11 @@ class Barang(db.Model):
     stok = db.Column(db.Integer, nullable=False, default=0)
     harga = db.Column(db.Numeric(14, 2), nullable=False)
     harga_beli = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    harga_dus = db.Column(db.Numeric(14, 2), nullable=True, default=0, server_default='0')
     kode_barcode = db.Column(db.String(100), unique=True, nullable=True)
     tanggal_kedaluwarsa = db.Column(db.Date, nullable=True)
     isi_per_dus = db.Column(db.Integer, nullable=False, default=1, server_default='1')
+    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default='1')
     __table_args__ = (
         db.CheckConstraint('stok >= 0', name='ck_barang_stok_nonnegative'),
         db.CheckConstraint('harga >= 0', name='ck_barang_harga_nonnegative'),
@@ -47,7 +49,7 @@ class TransaksiHeader(db.Model):
     tanggal = db.Column(db.Date, nullable=False, default=business_today)
     dibuat_pada = db.Column(
         db.DateTime(timezone=True), nullable=False,
-        default=lambda: datetime.now(timezone.utc),
+        default=business_now,
     )
     client_key = db.Column(db.String(64), nullable=True, unique=True)
     status_bayar = db.Column(db.String(20), nullable=False, default='lunas', server_default='lunas')
@@ -277,4 +279,28 @@ class StockOpname(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('pengguna.id'), nullable=False)
     disetujui_oleh = db.Column(db.Integer, db.ForeignKey('pengguna.id'), nullable=True)
     dibuat_pada = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class ReturTransaksi(db.Model):
+    __tablename__ = 'retur_transaksi'
+    id = db.Column(db.Integer, primary_key=True)
+    kode_retur = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    transaksi_asal_id = db.Column(db.Integer, db.ForeignKey('transaksi_header.id'), nullable=False, index=True)
+    tanggal = db.Column(db.Date, nullable=False, default=business_today, index=True)
+    jenis_retur = db.Column(db.String(30), nullable=False)
+    kondisi_barang = db.Column(db.String(20), nullable=False)
+    barang_asal_id = db.Column(db.Integer, db.ForeignKey('barang.id'), nullable=False)
+    qty_retur = db.Column(db.Integer, nullable=False)
+    barang_pengganti_id = db.Column(db.Integer, db.ForeignKey('barang.id'), nullable=True)
+    qty_pengganti = db.Column(db.Integer, nullable=False, default=0, server_default='0')
+    selisih_uang = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    piutang_dipotong = db.Column(db.Numeric(14, 2), nullable=False, default=0, server_default='0')
+    alasan = db.Column(db.String(500), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('pengguna.id'), nullable=True)
+    dibuat_pada = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (
+        db.CheckConstraint("jenis_retur IN ('refund', 'tukar_barang_lain', 'tukar_barang_sama')", name='ck_retur_jenis_valid'),
+        db.CheckConstraint("kondisi_barang IN ('layak_jual', 'rusak')", name='ck_retur_kondisi_valid'),
+        db.CheckConstraint('qty_retur > 0 AND qty_pengganti >= 0', name='ck_retur_qty_valid'),
+    )
 

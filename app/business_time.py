@@ -10,3 +10,11 @@ def business_today():
         if has_app_context() else 'Asia/Jakarta'
     )
     return datetime.now(ZoneInfo(timezone_name)).date()
+
+
+def business_now():
+    timezone_name = (
+        current_app.config.get('BUSINESS_TIMEZONE', 'Asia/Jakarta')
+        if has_app_context() else 'Asia/Jakarta'
+    )
+    return datetime.now(ZoneInfo(timezone_name))

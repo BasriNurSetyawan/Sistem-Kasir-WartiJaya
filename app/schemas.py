@@ -63,6 +63,7 @@ def new_item(data):
         'stok': integer(data.get('stok'), 'stok'),
         'harga': price(data.get('harga')),
         'harga_beli': price(data.get('harga_beli', 0) or 0),
+        'harga_dus': price(data.get('harga_dus', 0) or 0),
         'kode_barcode': barcode.strip() or None,
         'tanggal_kedaluwarsa': parse_date(data['tanggal_kedaluwarsa'], 'tanggal_kedaluwarsa') if data.get('tanggal_kedaluwarsa') else None,
         'isi_per_dus': integer(data.get('isi_per_dus', 1), 'isi_per_dus', minimum=1),
@@ -133,7 +134,10 @@ def sale_batch_args(data, today):
         parsed.append({
             'barang_id': integer(line.get('barang_id'), f'items[{index}].barang_id', minimum=1),
             'jumlah_terjual': integer(line.get('jumlah_terjual'), f'items[{index}].jumlah_terjual', minimum=1),
+            'satuan': line.get('satuan', 'eceran'),
         })
+        if parsed[-1]['satuan'] not in {'eceran', 'dus'}:
+            raise ValueError(f'items[{index}].satuan harus eceran atau dus.')
     sold_on = parse_date(data['tanggal'], 'tanggal') if 'tanggal' in data else today
     if sold_on > today:
         raise ValueError('tanggal tidak boleh berada di masa depan.')

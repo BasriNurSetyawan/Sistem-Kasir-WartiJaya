@@ -10,6 +10,14 @@
   <article class="stat-card"><div class="stat-top"><span>Barang terdaftar</span><span class="stat-icon amber">▦</span></div><strong>{{ item_count }}</strong><small>Data pada katalog toko</small></article>
 </section>
 <div class="dashboard-grid">
+  <section class="panel"><div class="panel-heading"><div><h2>Peringatan stok kritis</h2><p>Barang dengan stok 5 unit atau kurang.</p></div><span class="status-pill warning">{{ stock_warnings|length }}</span></div>
+    {% if stock_warnings %}<div class="mini-list">{% for item in stock_warnings %}<div class="mini-row"><div class="mini-info"><b>{{ item.nama_barang }}</b><small>Stok tersisa {{ item.stok }} unit</small></div></div>{% endfor %}</div>{% else %}<p class="muted">Tidak ada stok kritis.</p>{% endif %}
+  </section>
+  <section class="panel"><div class="panel-heading"><div><h2>Peringatan kedaluwarsa</h2><p>Barang kedaluwarsa atau akan kedaluwarsa dalam 30 hari.</p></div><span class="status-pill warning">{{ expiry_warnings|length }}</span></div>
+    {% if expiry_warnings %}<div class="mini-list">{% for item in expiry_warnings %}<div class="mini-row"><div class="mini-info"><b>{{ item.nama_barang }}</b><small>{{ item.tanggal_kedaluwarsa }}</small></div></div>{% endfor %}</div>{% else %}<p class="muted">Tidak ada barang mendekati kedaluwarsa.</p>{% endif %}
+  </section>
+</div>
+<div class="dashboard-grid">
   <section class="panel"><div class="panel-heading"><div><h2>Transaksi terbaru</h2><p>Aktivitas penjualan terakhir</p></div><a class="text-link" href="{{ url_for('ui.transaksi') }}">Lihat transaksi →</a></div>
     {% if recent_sales %}<div class="table-wrap"><table><thead><tr><th>Barang</th><th>Tanggal</th><th>Jumlah</th><th>Harga/unit</th></tr></thead><tbody>{% for sale in recent_sales %}<tr><td><b>{{ sale.barang.nama_barang }}</b></td><td>{{ sale.tanggal.strftime('%d %b %Y') }}</td><td>{{ sale.jumlah_terjual }}</td><td>Rp {{ '%.2f'|format(sale.harga_satuan) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state"><span>▤</span><b>Belum ada transaksi</b><p>Transaksi penjualan akan muncul di sini.</p></div>{% endif %}
   </section>

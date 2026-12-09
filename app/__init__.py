@@ -53,7 +53,7 @@ def create_app(test_config=None):
     app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
-        PERMANENT_SESSION_LIFETIME=28_800,
+        PERMANENT_SESSION_LIFETIME=3_600,
     )
     secret_key = app.config.get('SECRET_KEY')
     if not isinstance(secret_key, str) or len(secret_key) < 32:
@@ -93,6 +93,8 @@ def create_app(test_config=None):
     @app.after_request
     def expose_request_id(response):
         response.headers['X-Request-ID'] = getattr(g, 'request_id', uuid.uuid4().hex)
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
         return response
 
     @app.before_request

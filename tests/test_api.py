@@ -574,7 +574,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(item['hari_histori'], 3)
         self.assertEqual(item['total_terjual_28_hari'], 2)
         self.assertEqual(item['rata_rata_harian'], '0.67')
-        self.assertEqual(item['prediksi_penjualan'], 7)
+        self.assertEqual(item['prediksi_penjualan'], 3)
         self.assertEqual(item['alpha'], '0.30')
         self.assertIsNone(item['mape_persen'])
         self.assertEqual(item['jumlah_data_uji'], 0)
@@ -705,7 +705,9 @@ class ApiTestCase(unittest.TestCase):
         }, headers=self.headers)
         self.assertEqual(sale.status_code, 201)
         blocked_delete = self.client.delete(f'/api/barang/{item_id}', headers=self.headers)
-        self.assertEqual(blocked_delete.status_code, 409)
+        self.assertEqual(blocked_delete.status_code, 200)
+        with self.app.app_context():
+            self.assertFalse(db.session.get(Barang, item_id).is_active)
 
     def test_purchase_ledgers_are_separate_and_readable(self):
         today = business_today()
@@ -788,7 +790,10 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(self.client.post('/barang', data={
             'csrf_token': csrf, 'nama_barang': 'Rahasia', 'stok': '1', 'harga': '10'
         }).status_code, 403)
-        self.assertEqual(self.client.get('/pengguna').status_code, 403)
+        user_page = self.client.get('/pengguna')
+        self.assertEqual(user_page.status_code, 200)
+        self.assertIn(b'Ubah Password Akun Saya', user_page.data)
+        self.assertNotIn(b'Buat akun', user_page.data)
         self.assertEqual(self.client.get('/barang/1/edit').status_code, 403)
         sale = self.client.post('/transaksi', data={
             'csrf_token': csrf, 'barang_id': str(item_id), 'nama_barang': 'Susu', 'jumlah_terjual': '1',

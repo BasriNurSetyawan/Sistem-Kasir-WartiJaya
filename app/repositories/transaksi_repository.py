@@ -6,7 +6,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import joinedload
 
 from app import db
-from app.models import Barang, DetailTransaksi, StockAdjustment, Transaksi, TransaksiHeader
+from app.models import Barang, DetailTransaksi, ReturTransaksi, StockAdjustment, Transaksi, TransaksiHeader
 from app.audit import record_audit
 
 
@@ -37,7 +37,7 @@ def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_he
 
     items = {
         item.id: item for item in db.session.scalars(
-            select(Barang).where(Barang.id.in_(quantities))
+            select(Barang).where(Barang.id.in_(quantities), Barang.is_active.is_(True))
         ).all()
     }
     missing = set(quantities) - set(items)
@@ -73,12 +73,12 @@ def record_sale_batch(lines, sold_on, client_key=None, *, commit=True, return_he
         db.session.add_all([
             DetailTransaksi(
                 transaksi_id=header.id,
-                barang_id=item_id,
-                jumlah_terjual=quantity,
-                harga_satuan=items[item_id].harga,
-                harga_modal=items[item_id].harga_beli or 0,
+                barang_id=line['barang_id'],
+                jumlah_terjual=line['jumlah_terjual'],
+                harga_satuan=line.get('harga_satuan_override', items[line['barang_id']].harga),
+                harga_modal=items[line['barang_id']].harga_beli or 0,
             )
-            for item_id, quantity in quantities.items()
+            for line in lines
         ])
         db.session.flush()
         for item_id, quantity in quantities.items():
@@ -122,7 +122,10 @@ def mark_receipt_paid(header_id, user_id=None):
         total = sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
                      for detail in header.detail), Decimal('0.00'))
         header.status_bayar = 'lunas'
-        header.nominal_bayar = total
+        header.nominal_bayar = min(
+            total,
+            Decimal(str(header.nominal_bayar or 0)) + Decimal(str(header.sisa_piutang or 0)),
+        )
         header.sisa_piutang = Decimal('0.00')
         record_audit('kasbon_dilunasi', 'transaksi_header', header.id, user_id=user_id,
                      detail={'nama_pelanggan': header.nama_pelanggan, 'total_belanja': str(total)})
@@ -166,6 +169,16 @@ def daily_rows(start, until):
         day['total_transaksi'] += int(row.total_transaksi)
         day['jumlah_terjual'] += int(row.jumlah_terjual)
         day['total_penghasilan'] += row.total_penghasilan
+    return_rows = db.session.query(
+        ReturTransaksi.tanggal,
+        func.coalesce(func.sum(ReturTransaksi.selisih_uang), 0).label('total_penghasilan'),
+    ).filter(ReturTransaksi.tanggal.between(start, until)).group_by(ReturTransaksi.tanggal).all()
+    for row in return_rows:
+        day = totals.setdefault(row.tanggal, {
+            'tanggal': row.tanggal, 'total_transaksi': 0,
+            'jumlah_terjual': 0, 'total_penghasilan': 0,
+        })
+        day['total_penghasilan'] += row.total_penghasilan
     return [
         SimpleNamespace(**totals[day])
         for day in sorted(totals)
@@ -179,6 +192,10 @@ def payment_totals(start, until):
     headers = db.session.query(TransaksiHeader).options(
         joinedload(TransaksiHeader.detail)
     ).filter(TransaksiHeader.tanggal.between(start, until)).all()
+    return_offsets = dict(db.session.query(
+        ReturTransaksi.transaksi_asal_id,
+        func.coalesce(func.sum(ReturTransaksi.piutang_dipotong), 0),
+    ).group_by(ReturTransaksi.transaksi_asal_id).all())
     for header in headers:
         total = sum((Decimal(str(detail.harga_satuan)) * detail.jumlah_terjual
                      for detail in header.detail), Decimal('0'))
@@ -187,6 +204,8 @@ def payment_totals(start, until):
             stored_receivable = header.sisa_piutang
             receivable += (Decimal(str(stored_receivable)) if stored_receivable is not None
                            else max(total - Decimal(str(header.nominal_bayar or 0)), Decimal('0')))
+        elif Decimal(str(return_offsets.get(header.id, 0))) > 0:
+            paid += min(max(Decimal(str(header.nominal_bayar or 0)), Decimal('0')), total)
         else:
             paid += total
     for sale in db.session.query(Transaksi).filter(Transaksi.tanggal.between(start, until)).all():
@@ -198,6 +217,10 @@ def payment_totals(start, until):
                            else max(total - Decimal(str(sale.nominal_bayar or 0)), Decimal('0')))
         else:
             paid += total
+    cash_adjustments = db.session.query(func.coalesce(func.sum(ReturTransaksi.selisih_uang), 0)).filter(
+        ReturTransaksi.tanggal.between(start, until)
+    ).scalar()
+    paid += Decimal(str(cash_adjustments or 0))
     return {'uang_masuk': paid, 'piutang_kasbon': receivable}
 
 
@@ -249,7 +272,7 @@ def latest_receipts(limit=50):
                .order_by(TransaksiHeader.tanggal.desc(), TransaksiHeader.id.desc()).limit(limit).all())
     receipts = []
     for header in headers:
-        lines = [{'nama_barang': line.barang.nama_barang, 'jumlah_terjual': line.jumlah_terjual,
+        lines = [{'barang_id': line.barang_id, 'nama_barang': line.barang.nama_barang, 'jumlah_terjual': line.jumlah_terjual,
                   'subtotal': str(line.harga_satuan * line.jumlah_terjual)} for line in header.detail]
         total = sum((Decimal(line['subtotal']) for line in lines), Decimal('0.00'))
         paid = min(max(Decimal(str(header.nominal_bayar or 0)), Decimal('0')), total)
@@ -264,7 +287,7 @@ def latest_receipts(limit=50):
     for sale in legacy:
         subtotal = Decimal(str(sale.harga_satuan)) * sale.jumlah_terjual
         receipts.append({'id': sale.id, 'kode': f'LEG-{sale.id}', 'tanggal': sale.tanggal.isoformat(),
-                         'items': [{'nama_barang': sale.barang.nama_barang if sale.barang else 'Barang',
+                         'items': [{'barang_id': sale.barang_id, 'nama_barang': sale.barang.nama_barang if sale.barang else 'Barang',
                                     'jumlah_terjual': sale.jumlah_terjual, 'subtotal': str(subtotal)}],
                          'total': str(subtotal), 'status_bayar': sale.status_bayar,
                          'nama_pelanggan': sale.nama_pelanggan,

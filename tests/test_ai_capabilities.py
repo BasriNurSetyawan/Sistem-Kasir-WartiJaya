@@ -252,6 +252,73 @@ class LocalNLUServiceAndAiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('77250.00', response.json['reply'])
 
+    def test_ai_copilot_single_word_operational_routes_and_barcode_price(self):
+        with self.app.app_context():
+            item = Barang(
+                nama_barang='Sumber Baru', kode_barcode='SB', stok=9,
+                harga=Decimal('14000.00'), harga_beli=Decimal('11000.00'),
+            )
+            kopi_hit = Barang(
+                nama_barang='Kopi Hitam', kode_barcode='KH-1', stok=12,
+                harga=Decimal('8000.00'), harga_beli=Decimal('5000.00'),
+            )
+            kopi_susu = Barang(
+                nama_barang='Kopi Susu', kode_barcode='KS-1', stok=7,
+                harga=Decimal('9500.00'), harga_beli=Decimal('6000.00'),
+            )
+            db.session.add_all([item, kopi_hit, kopi_susu])
+            db.session.commit()
+            product_id = item.id
+            context = ai_assistant_service.get_live_store_context()
+            product_context = next(
+                row for row in context['produk_list'] if row['id'] == product_id
+            )
+            for field in (
+                'id', 'nama', 'kode_barcode', 'stok', 'harga_jual', 'harga_modal',
+                'isi_per_dus', 'tanggal_kedaluwarsa', 'total_terjual',
+                'prediksi_7_hari', 'estimasi_hari_habis', 'saran_restok',
+            ):
+                self.assertIn(field, product_context)
+            self.assertEqual(product_context['harga_jual'], 14000.0)
+
+        expected = {
+            'kasbon': 'piutang kasbon',
+            'omzet': 'Omzet kotornya',
+            'stok': 'barang yang perlu segera diperhatikan',
+            'laris': 'penjualan',
+            'laba': 'Laba Bersih Estimasi',
+            'biaya': 'biaya operasional',
+            'kedaluwarsa': 'kedaluwarsa',
+            'restok': 'restok',
+            'barang': 'Katalog barang',
+        }
+        for keyword, marker in expected.items():
+            with self.subTest(keyword=keyword):
+                response = self.client.post('/api/ai/chat', headers=self.headers, json={
+                    'message': keyword,
+                })
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertIn(marker.casefold(), response.json['reply'].casefold())
+
+        for phrase in ('SB', 'Sumber Baru', 'harga SB', 'stok Sumber Baru'):
+            with self.subTest(product_query=phrase):
+                response = self.client.post('/api/ai/chat', headers=self.headers, json={
+                    'message': phrase,
+                })
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertIn('Sumber Baru', response.json['reply'])
+                self.assertIn('14000.00', response.json['reply'])
+                self.assertIn('Harga Modal: Rp 11000.00', response.json['reply'])
+
+        variants = self.client.post('/api/ai/chat', headers=self.headers, json={
+            'message': 'kopi',
+        })
+        self.assertEqual(variants.status_code, 200)
+        self.assertIn('Kopi Hitam', variants.json['reply'])
+        self.assertIn('8000.00', variants.json['reply'])
+        self.assertIn('Kopi Susu', variants.json['reply'])
+        self.assertIn('9500.00', variants.json['reply'])
+
     def test_ai_chat_new_session_separates_history_without_deleting_old_messages(self):
         first = self.client.post('/api/ai/chat/new', headers=self.headers)
         self.assertEqual(first.status_code, 201)
